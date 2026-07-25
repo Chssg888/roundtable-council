@@ -1,0 +1,18 @@
+node_modules/
+
+# Local tasks, imported Agent profiles, executor paths and device inventory.
+data/
+
+# Test artifacts and screenshots.
+tests/tmp/
+
+# Local configuration and logs.
+.env
+.env.*
+!.env.example
+*.log
+
+# Operating-system metadata.
+.DS_Store
+Thumbs.db
+desktop.ini

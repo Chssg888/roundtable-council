@@ -1,0 +1,16 @@
+{
+  "name": "agent-roundtable",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "check": "node --check server.mjs && node --check public/app.js",
+    "test:core": "node tests/core-journey.e2e.mjs",
+    "test:integration": "node tests/anti-hallucination.integration.mjs && node tests/device-inventory.integration.mjs && node tests/executor-onboarding.integration.mjs && node tests/local-agent-adapters.integration.mjs && node tests/shortcut-path.integration.mjs && node tests/real-meeting.integration.mjs && node tests/decision-ledger.ui.mjs",
+    "test": "npm run check && npm run test:core && npm run test:integration"
+  },
+  "devDependencies": {
+    "playwright": "^1.61.1"
+  }
+}

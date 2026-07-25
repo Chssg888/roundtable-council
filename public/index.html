@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#151d1b" />
+    <title>圆桌会议 · AI 成员协作</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar">
+        <div class="brand">
+          <div class="brand-mark">圆</div>
+          <div>
+            <strong>圆桌会议</strong>
+            <span>AI Member Council</span>
+          </div>
+        </div>
+
+        <button class="new-task-button" id="new-task-button">
+          <span>＋</span>
+          提出新任务
+        </button>
+
+        <nav class="primary-nav" aria-label="主导航">
+          <button class="nav-item active" data-section="meeting">
+            <span class="nav-icon">◫</span>
+            圆桌与任务
+            <span class="nav-count" id="project-count">0</span>
+          </button>
+          <button class="nav-item" data-section="employees">
+            <span class="nav-icon">◎</span>
+            员工名册
+            <span class="nav-count" id="agent-count">0</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-section">
+          <div class="section-label">会议议题</div>
+          <div id="project-list" class="project-list"></div>
+        </div>
+
+        <div class="sidebar-footer">
+          <div class="human-avatar">会</div>
+          <div>
+            <strong>会长</strong>
+            <span><i></i> 本机服务运行中</span>
+          </div>
+          <button aria-label="设置">•••</button>
+        </div>
+      </aside>
+
+      <main class="main-panel">
+        <header class="project-header">
+          <div>
+            <div class="eyebrow"><span class="live-dot"></span> 当前议题</div>
+            <h1 id="project-title">载入中…</h1>
+          </div>
+          <div class="header-actions">
+            <button class="ghost-button" id="invite-agent-button">＋ 添加员工</button>
+            <button class="danger-ghost-button" id="delete-project-button">删除任务</button>
+            <button class="icon-button" id="project-info-button" aria-label="项目信息">i</button>
+          </div>
+        </header>
+
+        <section class="phase-track" id="phase-track" aria-label="项目阶段"></section>
+
+        <div class="room-tabs" role="tablist">
+          <button class="room-tab active" data-tab="discussion" role="tab">
+            <span>圆桌会议</span>
+            <small id="discussion-count">0</small>
+          </button>
+          <button class="room-tab" data-tab="charter" role="tab">
+            <span>方案决议</span>
+            <small id="charter-badge">待表决</small>
+          </button>
+          <button class="room-tab" data-tab="history" role="tab">
+            <span>阶段记录</span>
+          </button>
+        </div>
+
+        <section class="content-view" id="content-view">
+          <div class="loading-card">正在召集成员…</div>
+        </section>
+
+        <form class="composer" id="message-form">
+          <div class="composer-avatar">会</div>
+          <div class="composer-box">
+            <textarea id="message-input" rows="1" placeholder="会长发言，或 @某位成员…"></textarea>
+            <div class="composer-tools">
+              <div>
+                <button type="button" aria-label="添加附件">⌕</button>
+                <button type="button" aria-label="引用任务">#</button>
+              </div>
+              <button class="send-button" type="submit">发送 <span>↵</span></button>
+            </div>
+          </div>
+        </form>
+      </main>
+
+      <aside class="context-panel">
+        <section class="context-section">
+          <div class="context-heading">
+            <div>
+              <span class="eyebrow">会议流程</span>
+              <h2>圆桌阶段</h2>
+            </div>
+            <span class="room-status">受控</span>
+          </div>
+          <div class="room-stack" id="room-stack"></div>
+        </section>
+
+        <section class="context-section">
+          <div class="context-heading compact">
+            <h2>在场成员</h2>
+            <button id="add-agent-mini">＋</button>
+          </div>
+          <div id="agent-roster" class="agent-roster"></div>
+        </section>
+
+        <section class="context-section gate-section" id="gate-section"></section>
+      </aside>
+    </div>
+
+    <dialog id="new-task-dialog" class="modal">
+      <form method="dialog" id="new-task-form">
+        <div class="modal-head">
+          <div>
+            <span class="eyebrow">会长任务入口</span>
+            <h2>提出一个新任务</h2>
+          </div>
+          <button class="modal-close" type="button" data-close-dialog aria-label="关闭">×</button>
+        </div>
+        <label>
+          任务名称
+          <input name="title" required placeholder="例如：设计并上线新的客户门户" />
+        </label>
+        <label>
+          任务目标
+          <textarea name="brief" required rows="5" placeholder="只描述你希望最终实现什么。角色与分工交给 Agent 讨论决定。"></textarea>
+        </label>
+        <label>
+          期望交付物
+          <input name="deliverable" placeholder="例如：可运行产品、测试报告、部署说明" />
+        </label>
+        <label>
+          怎么算完成 <small>（建议填写）</small>
+          <textarea name="successCriteria" rows="3" placeholder="每行一条，例如：核心流程可在 3 分钟内完成；测试全部通过；失败后可恢复"></textarea>
+        </label>
+        <label>
+          限制条件
+          <input name="constraints" placeholder="用逗号分隔，例如：本地优先，关键操作需审批" />
+        </label>
+        <div class="modal-note">提出后先选择参会成员。思想碰撞、超过八成表决、执行组队和会长批准全部完成后，才会形成待实施决议；当前版本不自动执行项目。</div>
+        <div class="modal-actions">
+          <button class="secondary-button" type="button" data-close-dialog>取消</button>
+          <button class="primary-button" value="default" type="submit">提出任务并选人</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="agent-dialog" class="modal compact-modal">
+      <form method="dialog" id="agent-form">
+        <div class="modal-head">
+          <div>
+            <span class="eyebrow">Add your own employee</span>
+            <h2>添加你的员工配置</h2>
+          </div>
+          <button class="modal-close" type="button" data-close-dialog aria-label="关闭">×</button>
+        </div>
+
+        <section class="import-board auto-import-board">
+          <div class="import-board-head">
+            <span>01</span>
+            <div><strong>一次深度扫描</strong><small>分别报告员工配置与本机 Agent 线索</small></div>
+          </div>
+          <button class="scan-agent-button" type="button" id="scan-codex-button">
+            <span class="scan-icon">⌕</span>
+            <span><strong>深度扫描这台电脑</strong><small>14 类 Agent · 配置目录 · 程序 · 快捷方式 · 各磁盘</small></span>
+            <b>开始扫描</b>
+          </button>
+          <details class="scan-folder-options">
+            <summary>Agent 在其他目录？指定文件夹</summary>
+            <label class="scan-path-label">
+              <input id="agent-scan-roots" type="text" autocomplete="off" placeholder="例如：D:\\AI项目；E:\\agents" />
+              <small>多个目录用分号隔开。</small>
+            </label>
+          </details>
+          <div class="scan-results" id="scan-results"></div>
+        </section>
+
+        <section class="import-board manual-import-board">
+          <div class="import-board-head">
+            <span>02</span>
+            <div><strong>手动添加</strong><small>自动扫描没有找到时再使用</small></div>
+          </div>
+          <label>
+            Agent 来源
+            <select name="sourceType" id="agent-source-type">
+              <option value="codex">Codex Agent（.toml）</option>
+              <option value="claude-code">Claude Code Agent（.md）</option>
+              <option value="openclaw">OpenClaw Agent（.json/.md）</option>
+              <option value="hermes">Hermes Agent（.yaml/.md）</option>
+              <option value="generic">通用 Agent 配置</option>
+            </select>
+          </label>
+          <label class="file-drop" for="agent-config-file">
+            <input id="agent-config-file" type="file" accept=".toml,.md,.json,.yaml,.yml,.txt" />
+            <span>选择 Agent 配置文件</span>
+            <small id="agent-file-name">支持 TOML、Markdown、JSON、YAML</small>
+          </label>
+          <input type="hidden" name="fileName" id="agent-file-name-input" />
+          <details class="paste-config-option">
+            <summary>没有文件？直接粘贴配置</summary>
+            <label>
+              配置内容
+              <textarea name="content" id="agent-config-content" rows="6" placeholder="粘贴现有 Agent 配置。"></textarea>
+            </label>
+          </details>
+          <div class="modal-note">配置快照只保存在这台电脑上。请不要上传含有明文 API Key 的文件。</div>
+          <div class="modal-actions">
+            <button class="secondary-button" type="button" data-close-dialog>取消</button>
+            <button class="primary-button" value="default" type="submit">添加员工</button>
+          </div>
+        </section>
+      </form>
+    </dialog>
+
+    <div class="toast" id="toast" role="status"></div>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
