@@ -1,6 +1,24 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="16" fill="#256b58"/>
-  <circle cx="32" cy="32" r="20" fill="none" stroke="#d9eee6" stroke-width="2" opacity=".7"/>
-  <path d="M18 32h28M32 18v28" stroke="#d9eee6" stroke-width="2" opacity=".45"/>
-  <text x="32" y="41" fill="#fff" font-family="serif" font-size="28" text-anchor="middle">圆</text>
+  <defs>
+    <radialGradient id="sky" cx="36%" cy="28%" r="78%">
+      <stop offset="0" stop-color="#27346a"/>
+      <stop offset="0.58" stop-color="#101735"/>
+      <stop offset="1" stop-color="#070a18"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#fff0ae"/>
+      <stop offset="0.48" stop-color="#d8ad57"/>
+      <stop offset="1" stop-color="#8c6429"/>
+    </linearGradient>
+  </defs>
+  <circle cx="32" cy="32" r="29" fill="url(#sky)" stroke="url(#gold)" stroke-width="2"/>
+  <circle cx="32" cy="32" r="21" fill="none" stroke="#d8ad57" stroke-opacity=".5"/>
+  <g fill="#e7c46f">
+    <circle cx="32" cy="11" r="2"/><circle cx="47" cy="17" r="2"/>
+    <circle cx="53" cy="32" r="2"/><circle cx="47" cy="47" r="2"/>
+    <circle cx="32" cy="53" r="2"/><circle cx="17" cy="47" r="2"/>
+    <circle cx="11" cy="32" r="2"/><circle cx="17" cy="17" r="2"/>
+  </g>
+  <path fill="url(#gold)" d="m32 17 3.9 10.1L47 28l-8.6 7 2.7 10.8L32 39.7l-9.1 6.1L25.6 35 17 28l11.1-.9z"/>
+  <circle cx="32" cy="32" r="4" fill="#fff3bd"/>
 </svg>

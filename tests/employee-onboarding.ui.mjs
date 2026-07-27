@@ -78,6 +78,16 @@ try {
   await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "networkidle" });
   await page.evaluate(() => document.querySelector("#agent-dialog").showModal());
 
+  const modalTheme = await page.locator("#agent-dialog").evaluate((dialog) => ({
+    background: getComputedStyle(dialog).backgroundImage,
+    borderColor: getComputedStyle(dialog).borderColor,
+    viewportWidth: innerWidth,
+    documentScrollWidth: document.documentElement.scrollWidth
+  }));
+  assert.match(modalTheme.background, /gradient/i);
+  assert.notEqual(modalTheme.borderColor, "rgba(0, 0, 0, 0)");
+  assert.ok(modalTheme.documentScrollWidth <= modalTheme.viewportWidth + 1, JSON.stringify(modalTheme));
+
   const submit = page.locator("#agent-import-submit");
   assert.equal(await submit.isDisabled(), true);
   assert.equal(await page.locator("#agent-source-type").isVisible(), false);

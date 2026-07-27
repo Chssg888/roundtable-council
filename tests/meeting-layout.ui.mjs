@@ -106,6 +106,8 @@ try {
     const contentRect = content.getBoundingClientRect();
     const composerRect = composer.getBoundingClientRect();
     const contextRect = context.getBoundingClientRect();
+    const projectHeader = document.querySelector(".project-header");
+    const brandMark = document.querySelector(".brand-mark");
     content.scrollTop = content.scrollHeight;
     return {
       viewportHeight: innerHeight,
@@ -117,7 +119,12 @@ try {
       contentClientHeight: content.clientHeight,
       contentScrollHeight: content.scrollHeight,
       contentScrollTop: content.scrollTop,
-      overflowY: getComputedStyle(content).overflowY
+      overflowY: getComputedStyle(content).overflowY,
+      brandText: brandMark?.textContent?.trim(),
+      starField: getComputedStyle(document.body, "::before").backgroundImage,
+      headerBackground: getComputedStyle(projectHeader).backgroundImage,
+      contentBackground: getComputedStyle(content).backgroundImage,
+      contextBackground: getComputedStyle(context).backgroundImage
     };
   });
 
@@ -128,6 +135,11 @@ try {
   assert.ok(desktop.contentScrollHeight > desktop.contentClientHeight, JSON.stringify(desktop));
   assert.ok(desktop.contentScrollTop > 0, JSON.stringify(desktop));
   assert.equal(desktop.overflowY, "auto");
+  assert.equal(desktop.brandText, "♌");
+  assert.match(desktop.starField, /gradient/i);
+  assert.match(desktop.headerBackground, /gradient/i);
+  assert.match(desktop.contentBackground, /gradient/i);
+  assert.match(desktop.contextBackground, /gradient/i);
   assert.deepEqual(errors, []);
   await page.close();
 
@@ -137,10 +149,13 @@ try {
   const mobile = await mobilePage.evaluate(() => ({
     viewportHeight: innerHeight,
     bodyScrollHeight: document.body.scrollHeight,
+    viewportWidth: innerWidth,
+    documentScrollWidth: document.documentElement.scrollWidth,
     shellOverflow: getComputedStyle(document.querySelector(".app-shell")).overflowY,
     mainOverflow: getComputedStyle(document.querySelector(".main-panel")).overflowY
   }));
   assert.ok(mobile.bodyScrollHeight > mobile.viewportHeight, JSON.stringify(mobile));
+  assert.ok(mobile.documentScrollWidth <= mobile.viewportWidth + 1, JSON.stringify(mobile));
   assert.equal(mobile.shellOverflow, "visible");
   assert.equal(mobile.mainOverflow, "visible");
   await mobilePage.close();
