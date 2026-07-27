@@ -43,8 +43,10 @@ button {
 .app-shell {
   display: grid;
   grid-template-columns: 252px minmax(560px, 1fr) 318px;
-  min-height: 100vh;
-  max-height: 100vh;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
   overflow: hidden;
 }
 
@@ -81,7 +83,9 @@ body.briefing-mode .context-panel {
 .sidebar {
   display: flex;
   flex-direction: column;
+  min-height: 0;
   min-width: 0;
+  overflow: hidden;
   padding: 22px 15px 18px;
   color: #edf3ef;
   background:
@@ -323,7 +327,10 @@ body.briefing-mode .context-panel {
 .main-panel {
   display: grid;
   grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  height: 100%;
+  min-height: 0;
   min-width: 0;
+  overflow: hidden;
   background: var(--surface);
 }
 
@@ -534,6 +541,8 @@ body.briefing-mode .context-panel {
 .content-view {
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   background:
     linear-gradient(rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0.96)),
     radial-gradient(circle at 1px 1px, #cfd5d0 1px, transparent 0);
@@ -1458,8 +1467,12 @@ body.briefing-mode .context-panel {
 }
 
 .context-panel {
+  height: 100%;
+  min-height: 0;
   min-width: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   border-left: 1px solid #dde1db;
   background: #f6f6f2;
 }
@@ -4122,7 +4135,9 @@ body.briefing-mode .context-panel {
 
   .app-shell {
     display: block;
-    max-height: none;
+    height: auto;
+    min-height: 100vh;
+    min-height: 100dvh;
     overflow: visible;
   }
 
@@ -4162,8 +4177,11 @@ body.briefing-mode .context-panel {
   .mobile-nav button small { font-size: 8px; }
 
   .main-panel {
+    height: auto;
     min-height: calc(100vh - 66px);
+    min-height: calc(100dvh - 66px);
     grid-template-rows: auto auto auto minmax(460px, 1fr) auto;
+    overflow: visible;
   }
 
   .project-header {
@@ -4210,7 +4228,7 @@ body.briefing-mode .context-panel {
   .room-tab { flex: 0 0 auto; height: 44px; }
   .room-tabs::-webkit-scrollbar { display: none; }
 
-  .content-view { overflow: visible; }
+  .content-view { overflow: visible; scrollbar-gutter: auto; }
   .composer { position: sticky; z-index: 12; bottom: 66px; }
 
   .briefing-start-page { min-height: calc(100vh - 134px); padding: 20px 14px; }

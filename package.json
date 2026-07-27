@@ -7,7 +7,7 @@
     "start": "node server.mjs",
     "check": "node --check server.mjs && node --check public/app.js",
     "test:core": "node tests/core-journey.e2e.mjs",
-    "test:integration": "node tests/anti-hallucination.integration.mjs && node tests/device-inventory.integration.mjs && node tests/executor-onboarding.integration.mjs && node tests/local-agent-adapters.integration.mjs && node tests/shortcut-path.integration.mjs && node tests/real-meeting.integration.mjs && node tests/fast-collaboration.integration.mjs && node tests/decision-ledger.ui.mjs && node tests/results-center.ui.mjs && node tests/executor-type-simplification.ui.mjs",
+    "test:integration": "node tests/anti-hallucination.integration.mjs && node tests/device-inventory.integration.mjs && node tests/executor-onboarding.integration.mjs && node tests/local-agent-adapters.integration.mjs && node tests/shortcut-path.integration.mjs && node tests/real-meeting.integration.mjs && node tests/fast-collaboration.integration.mjs && node tests/decision-ledger.ui.mjs && node tests/results-center.ui.mjs && node tests/executor-type-simplification.ui.mjs && node tests/meeting-layout.ui.mjs",
     "test": "npm run check && npm run test:core && npm run test:integration"
   },
   "devDependencies": {
