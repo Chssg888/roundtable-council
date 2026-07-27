@@ -2012,7 +2012,9 @@ async function inspectManualExecutorPath(inputPath, adapterHint) {
         : lowerName.includes("codex")
           ? "codex"
           : "";
-  const suggestedAdapter = inferredAdapter || (supportedAdapters.includes(adapterHint) ? adapterHint : "codex");
+  const hintedAdapter = supportedAdapters.includes(adapterHint) ? adapterHint : "";
+  const suggestedAdapter = inferredAdapter || hintedAdapter || "codex";
+  const typeDetection = inferredAdapter ? "path-name" : hintedAdapter ? "selected-agent" : "unknown";
   const scanToken = crypto.randomUUID();
   executorScanTokens.set(scanToken, {
     executable,
@@ -2021,12 +2023,15 @@ async function inspectManualExecutorPath(inputPath, adapterHint) {
     launchArgs,
     workingDirectory,
     suggestedAdapter,
+    typeDetection,
     source: shortcutPath ? "manual-shortcut" : "manual-path",
     expiresAt: Date.now() + scanLimits.tokenLifetimeMs
   });
   return {
     scanToken,
     suggestedAdapter,
+    typeDetection,
+    requiresTypeSelection: typeDetection === "unknown",
     label: supportedExecutorTypes().find((item) => item.value === suggestedAdapter)?.label || suggestedAdapter,
     executable,
     displayPath: shortcutPath || executable,
@@ -2073,6 +2078,7 @@ async function discoverExecutors(state, options = {}) {
         executorScanTokens.set(scanToken, {
           executable,
           suggestedAdapter: definition.adapter,
+          confidence: "strong",
           source: "automatic-scan",
           expiresAt: Date.now() + scanLimits.tokenLifetimeMs
         });
@@ -2110,6 +2116,7 @@ async function discoverExecutors(state, options = {}) {
           shortcutPath: found.shortcutPath || "",
           launchArgs: [],
           suggestedAdapter: definition.adapter,
+          confidence: found.confidence,
           source: found.kind === "shortcut" ? "deep-shortcut-scan" : "deep-disk-scan",
           expiresAt: Date.now() + scanLimits.tokenLifetimeMs
         });
@@ -3897,13 +3904,20 @@ async function handleApi(req, res, url) {
 
   if (req.method === "POST" && url.pathname === "/api/executors/connect") {
     const body = await readBody(req);
-    if (body.confirmed !== true) return sendJson(res, 403, { error: "请先由用户确认执行器类型和程序位置；这一步只登记路径，不代表接入成功" });
+    if (body.confirmed !== true) return sendJson(res, 403, { error: "请先由用户确认登记这个程序位置；这一步只登记路径，不代表接入成功" });
     const scanned = executorScanTokens.get(String(body.scanToken || ""));
     if (!scanned || scanned.expiresAt <= Date.now()) {
       if (body.scanToken) executorScanTokens.delete(String(body.scanToken));
       return sendJson(res, 410, { error: "扫描结果已过期，请重新扫描" });
     }
-    const adapter = String(body.adapter || scanned.suggestedAdapter);
+    const automaticResult = ["automatic-scan", "deep-shortcut-scan", "deep-disk-scan"].includes(scanned.source);
+    if (automaticResult && scanned.confidence === "possible") {
+      return sendJson(res, 409, { error: "这个扫描结果只能算可能匹配，不能直接登记；请使用手动路径核对程序入口" });
+    }
+    if (automaticResult && body.adapter && String(body.adapter) !== scanned.suggestedAdapter) {
+      return sendJson(res, 409, { error: `扫描已把这个程序识别为 ${scanned.suggestedAdapter}，不能改成其他类型` });
+    }
+    const adapter = String(automaticResult ? scanned.suggestedAdapter : body.adapter || scanned.suggestedAdapter);
     const definition = executorDefinitions().find((item) => item.adapter === adapter && item.supported);
     if (!definition) return sendJson(res, 400, { error: "这个执行器类型暂不支持真实会议" });
     if (isInternalRuntimePath(scanned.executable)) return sendJson(res, 409, { error: "检测到 Codex 内部运行垫片，不能把它登记为独立员工执行器" });

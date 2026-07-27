@@ -2440,7 +2440,7 @@ body.focus-mode .content-view {
 
 .executor-result-card {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 130px auto;
+  grid-template-columns: minmax(0, 1fr) minmax(190px, 220px) auto;
   align-items: center;
   gap: 12px;
   padding: 12px;
@@ -2514,6 +2514,56 @@ body.focus-mode .content-view {
   color: #344139;
   background: #fff;
   font: inherit;
+}
+
+.executor-type-control {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.executor-type-control.editing {
+  display: block;
+}
+
+.executor-type-field input {
+  min-width: 168px;
+  padding: 7px 9px;
+  border: 1px solid #d8ded9;
+  border-radius: 8px;
+  color: #344139;
+  background: #fff;
+  font: inherit;
+}
+
+.executor-custom-type small {
+  max-width: 210px;
+  color: #8b9490;
+  line-height: 1.45;
+}
+
+.executor-edit-type {
+  white-space: nowrap;
+}
+
+.executor-detected-type {
+  display: grid;
+  min-width: 112px;
+  gap: 3px;
+  padding: 7px 10px;
+  border: 1px solid #d8e7e0;
+  border-radius: 9px;
+  color: #245f51;
+  background: #f2f8f5;
+}
+
+.executor-detected-type small {
+  color: #7b8e86;
+  font-size: 8px;
+}
+
+.executor-detected-type strong {
+  font-size: 10px;
 }
 
 .executor-coming {

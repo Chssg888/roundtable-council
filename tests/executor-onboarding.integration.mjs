@@ -24,6 +24,7 @@ await copyFile(path.join(root, "tests", "fake-claude.mjs"), path.join(binDir, "f
 await copyFile(path.join(root, "tests", "fake-roundtable-response.mjs"), path.join(binDir, "fake-roundtable-response.mjs"));
 await writeFile(path.join(binDir, "codex.cmd"), `@echo off\r\n${quote(node)} "%~dp0fake-codex.mjs" %*\r\n`, "ascii");
 await writeFile(path.join(binDir, "claude.cmd"), `@echo off\r\n${quote(node)} "%~dp0fake-claude.mjs" %*\r\n`, "ascii");
+await writeFile(path.join(binDir, "generic-agent.cmd"), `@echo off\r\n${quote(node)} "%~dp0fake-codex.mjs" %*\r\n`, "ascii");
 
 const agents = [
   { id: "agent-codex", name: "我的 Codex", sourceType: "codex", adapter: "codex" },
@@ -105,7 +106,21 @@ try {
   const claude = allResults.find((item) => item.suggestedAdapter === "claude-code" && item.executable.endsWith("claude.cmd"));
   assert.ok(codex?.executable.endsWith("codex.cmd"));
   assert.ok(claude?.executable.endsWith("claude.cmd"));
+  assert.equal(codex.confidence, "strong");
+  assert.equal(claude.confidence, "strong");
   assert.ok(codex.matchedAgents.some((item) => item.id === "agent-codex"));
+
+  const customInspection = await request("/api/executors/inspect-path", {
+    method: "POST",
+    body: JSON.stringify({ inputPath: path.join(binDir, "generic-agent.cmd") })
+  });
+  assert.equal(customInspection.response.status, 200);
+  assert.equal(customInspection.payload.candidate.requiresTypeSelection, true);
+  const unsupportedCustom = await request("/api/executors/connect", {
+    method: "POST",
+    body: JSON.stringify({ scanToken: customInspection.payload.candidate.scanToken, adapter: "my-custom-agent", confirmed: true })
+  });
+  assert.equal(unsupportedCustom.response.status, 400, "自由填写的未知协议不得冒充已支持执行器");
 
   ({ response } = await request("/api/executors/connect", {
     method: "POST",

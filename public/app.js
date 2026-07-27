@@ -15,6 +15,7 @@ const app = {
   manualExecutorPath: "",
   manualExecutorAdapter: "",
   manualExecutorCandidate: null,
+  executorTypeOverrides: {},
   manualExecutorBusy: false,
   pollTimer: null
 };
@@ -266,6 +267,21 @@ function executorRegistrationButton(item, label = "登记这个程序", classNam
   const inputPath = item.shortcutPath || item.executable || "";
   if (!inputPath) return "";
   return `<button class="${className}" data-action="register-discovered-executor" data-adapter="${escapeHtml(item.suggestedAdapter)}" data-path="${escapeHtml(inputPath)}">${escapeHtml(label)}</button>`;
+}
+
+function executorTypeControl(item, { forceEdit = false } = {}) {
+  const token = String(item?.scanToken || "");
+  const hasOverride = token && Object.prototype.hasOwnProperty.call(app.executorTypeOverrides, token);
+  const editing = forceEdit || hasOverride;
+  if (editing) {
+    const value = hasOverride ? app.executorTypeOverrides[token] : "";
+    return `<div class="executor-type-control editing"><label class="executor-type-field executor-custom-type">手动填写类型
+        <input list="executor-type-suggestions" data-executor-type-input-for="${escapeHtml(token)}" value="${escapeHtml(value)}" placeholder="例如 Claude Code 或 openclaw">
+        <small>可自由填写；只有平台已支持的调用协议才能登记为真实执行器。</small>
+      </label></div>`;
+  }
+  return `<div class="executor-type-control"><span class="executor-detected-type"><small>自动识别</small><strong>${escapeHtml(item.label)}</strong></span>
+    ${token ? `<button class="text-button executor-edit-type" data-action="edit-executor-type" data-scan-token="${escapeHtml(token)}">手动填写类型</button>` : ""}</div>`;
 }
 
 function renderScanResults() {
@@ -1087,16 +1103,14 @@ function renderTools() {
               <small>${escapeHtml(item.source)} · ${escapeHtml(item.evidence || "名称匹配")}${item.confidence === "possible" ? " · 可能匹配，需人工核对" : ""}${item.matchedAgents?.length ? ` · 名册中有 ${item.matchedAgents.map((agent) => escapeHtml(agent.name)).join("、")}` : ""}</small>
             </div>
           </div>
-          ${item.connectable ? `
-            ${item.scanToken ? `<label class="executor-type-field">确认类型
-              <select data-executor-type-for="${escapeHtml(item.scanToken)}">
-                ${app.executorSupportedTypes.map((type) => `<option value="${escapeHtml(type.value)}" ${type.value === item.suggestedAdapter ? "selected" : ""}>${escapeHtml(type.label)}</option>`).join("")}
-              </select>
-            </label>` : `<span class="executor-coming">识别类型：${escapeHtml(item.label)}</span>`}
+          ${item.connectable && item.confidence !== "possible" ? `
+            ${executorTypeControl(item)}
             ${executorRegistrationButton(item, item.alreadyRegistered ? "重新登记" : "登记这个程序", `action-button ${item.alreadyRegistered ? "" : "primary"}`)}
+          ` : item.connectable ? `
+            <span class="executor-coming">识别不确定 · 请用下方“手动添加本地 Agent”核对路径</span>
           ` : item.supported ? '<span class="executor-coming">只发现配置线索 · 仍需找到程序本体</span>' : '<span class="executor-coming">已发现线索 · 当前没有真实调用适配器</span>'}
           ${item.alternatives?.length ? `<details class="executor-alternatives"><summary>另发现 ${item.alternatives.length} 个安装位置</summary><div>${item.alternatives.map((alternative) => `
-            <div class="executor-alternative-row"><code title="${escapeHtml(alternative.displayPath || alternative.executable)}">${escapeHtml(alternative.displayPath || alternative.executable)}</code>${alternative.connectable ? executorRegistrationButton(alternative, "登记这个", "text-button") : `<span>${alternative.kind === "configuration" ? "配置线索" : "暂不支持"}</span>`}</div>
+            <div class="executor-alternative-row"><code title="${escapeHtml(alternative.displayPath || alternative.executable)}">${escapeHtml(alternative.displayPath || alternative.executable)}</code>${alternative.connectable && alternative.confidence !== "possible" ? executorRegistrationButton(alternative, "登记这个", "text-button") : `<span>${alternative.confidence === "possible" ? "可能匹配，需路径核对" : alternative.kind === "configuration" ? "配置线索" : "暂不支持"}</span>`}</div>
           `).join("")}</div></details>` : ""}
         </article>
       `).join("")
@@ -1110,18 +1124,15 @@ function renderTools() {
           <div class="manual-executor-result-copy">
             <strong>${manualCandidate.shortcutPath ? "快捷方式有效" : "程序路径有效"}</strong>
             <code title="${escapeHtml(manualCandidate.displayPath || manualCandidate.executable)}">${escapeHtml(manualCandidate.displayPath || manualCandidate.executable)}</code>
-            ${manualCandidate.shortcutPath ? `<small>实际启动：${escapeHtml(manualCandidate.executable)}</small>` : "<small>路径已找到，确认时会检测程序类型。</small>"}
+            ${manualCandidate.shortcutPath ? `<small>实际启动：${escapeHtml(manualCandidate.executable)}</small>` : "<small>路径已找到，登记时会核对程序版本。</small>"}
           </div>
-          <label class="executor-type-field">员工类型
-            <select data-executor-type-for="${escapeHtml(manualCandidate.scanToken)}">
-              ${app.executorSupportedTypes.map((type) => `<option value="${escapeHtml(type.value)}" ${type.value === manualCandidate.suggestedAdapter ? "selected" : ""}>${escapeHtml(type.label)}</option>`).join("")}
-            </select>
-          </label>
+          ${executorTypeControl(manualCandidate, { forceEdit: manualCandidate.requiresTypeSelection })}
           <button class="action-button primary" data-action="confirm-executor" data-scan-token="${escapeHtml(manualCandidate.scanToken)}">登记程序路径</button>
         </div>`
       : "";
   elements.contentView.innerHTML = `
     <div class="tools-view">
+      <datalist id="executor-type-suggestions">${app.executorSupportedTypes.flatMap((type) => [`<option value="${escapeHtml(type.label)}"></option>`, `<option value="${escapeHtml(type.value)}"></option>`]).join("")}</datalist>
       <div class="view-intro"><div><span class="eyebrow">Executor setup</span><h2>发现、登记并验证本地 Agent</h2><p>扫描只负责发现；登记只保存程序位置；只有真实发送校验消息并收到随机校验码，才会允许参会。</p></div></div>
       <section class="executor-setup-section">
         <div class="executor-step-head"><span>01</span><div><strong>设备中发现或已登记</strong><small>只显示本机扫描结果和已有登记；平台支持但未发现的类型不会占位</small></div></div>
@@ -1330,6 +1341,7 @@ elements.contentView.addEventListener("click", async (event) => {
       render();
       try {
         const result = await api("/api/executors/scan", { method: "POST", body: JSON.stringify({ mode: "deep" }) });
+        app.executorTypeOverrides = {};
         app.executorScanResults = result.results || [];
         app.executorSupportedTypes = result.supportedTypes || [];
         app.executorScanReport = result.report || null;
@@ -1340,6 +1352,15 @@ elements.contentView.addEventListener("click", async (event) => {
         app.executorScanBusy = false;
         render();
       }
+      return;
+    }
+    if (action === "edit-executor-type") {
+      const scanToken = actionTarget.dataset.scanToken;
+      const resultItem = executorCandidateByToken(scanToken);
+      if (!resultItem) return showToast("这条扫描结果已经失效，请重新扫描");
+      app.executorTypeOverrides[scanToken] = resultItem.label || resultItem.suggestedAdapter || "";
+      render();
+      setTimeout(() => elements.contentView.querySelector(`[data-executor-type-input-for="${CSS.escape(scanToken)}"]`)?.focus(), 0);
       return;
     }
     if (action === "inspect-executor-path") {
@@ -1357,9 +1378,9 @@ elements.contentView.addEventListener("click", async (event) => {
         });
         app.manualExecutorCandidate = inspected.candidate;
         app.executorSupportedTypes = inspected.supportedTypes || app.executorSupportedTypes;
-        showToast(inspected.candidate.shortcutPath
-          ? "快捷方式有效，请确认员工类型"
-          : "程序路径有效，请确认员工类型");
+        showToast(inspected.candidate.requiresTypeSelection
+          ? "入口有效，但名称无法判断类型，请补选员工类型"
+          : `入口有效，已自动识别为 ${inspected.candidate.label}`);
       } catch (error) {
         showToast(error.message);
       } finally {
@@ -1409,14 +1430,27 @@ elements.contentView.addEventListener("click", async (event) => {
       const scanToken = actionTarget.dataset.scanToken;
       const resultItem = executorCandidateByToken(scanToken);
       const typeSelect = elements.contentView.querySelector(`[data-executor-type-for="${CSS.escape(scanToken)}"]`);
-      const adapter = typeSelect?.value || resultItem?.suggestedAdapter;
-      const typeLabel = app.executorSupportedTypes.find((item) => item.value === adapter)?.label || adapter;
+      const typeInput = elements.contentView.querySelector(`[data-executor-type-input-for="${CSS.escape(scanToken)}"]`);
+      const enteredType = String(typeInput?.value || "").trim();
+      if (typeInput && !enteredType) return showToast("请填写执行器类型，或重新检测入口使用自动识别结果");
+      const matchedType = app.executorSupportedTypes.find((item) => [item.value, item.label].some((value) => String(value).toLowerCase() === enteredType.toLowerCase()));
+      const adapter = matchedType?.value || typeSelect?.value || enteredType || resultItem?.suggestedAdapter;
+      const typeLabel = matchedType?.label || app.executorSupportedTypes.find((item) => item.value === adapter)?.label || adapter;
       if (!resultItem || !window.confirm(`确认把这个程序登记为 ${typeLabel} 的启动入口吗？\n\n${resultItem.executable}\n\n这一步只保存路径，不代表已经接入，也不会允许员工参会。登记后还需完成一次真实收发验证。`)) return;
       actionTarget.disabled = true;
       try {
+        let effectiveScanToken = scanToken;
+        const isManualCandidate = app.manualExecutorCandidate?.scanToken === scanToken;
+        if (!isManualCandidate && enteredType && adapter !== resultItem.suggestedAdapter) {
+          const inspected = await api("/api/executors/inspect-path", {
+            method: "POST",
+            body: JSON.stringify({ inputPath: resultItem.shortcutPath || resultItem.executable, adapterHint: adapter })
+          });
+          effectiveScanToken = inspected.candidate.scanToken;
+        }
         const connected = await api("/api/executors/connect", {
           method: "POST",
-          body: JSON.stringify({ scanToken, adapter, confirmed: true })
+          body: JSON.stringify({ scanToken: effectiveScanToken, adapter, confirmed: true })
         });
         app.state = connected.state;
         app.executors = connected.executors;
@@ -1434,6 +1468,7 @@ elements.contentView.addEventListener("click", async (event) => {
           app.manualExecutorCandidate = null;
           app.manualExecutorPath = "";
         }
+        delete app.executorTypeOverrides[scanToken];
         showToast(`${typeLabel} 程序路径已登记，尚未通过真实收发验证`);
       } catch (error) {
         showToast(error.message);
@@ -1588,6 +1623,11 @@ elements.contentView.addEventListener("click", async (event) => {
 });
 
 elements.contentView.addEventListener("input", (event) => {
+  const typeToken = event.target.dataset.executorTypeInputFor;
+  if (typeToken) {
+    app.executorTypeOverrides[typeToken] = event.target.value;
+    return;
+  }
   if (event.target.id !== "manual-executor-path") return;
   const nextPath = event.target.value;
   if (nextPath !== app.manualExecutorPath) app.manualExecutorCandidate = null;

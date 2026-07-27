@@ -20,6 +20,7 @@
 - 扫描 Codex、Claude Code、OpenClaw、Hermes Agent 的个人配置和项目配置。
 - 全盘深度扫描通过程序名、配置目录、快捷方式、PATH、常见包管理器和安装目录识别 14 类本机 Agent 线索。
 - 全盘扫描结果保存在 `data/device-inventory.json`；刷新或重启后仍可查看，登记前会重新检查路径和程序版本。
+- 类型明确的扫描结果直接显示自动识别类型，不再要求重复下拉确认；用户也可按需展开“手动填写类型”。模糊匹配和未支持协议不会被登记成可用执行器。
 - 除四个已适配执行器外，也可发现 OpenCode、GitHub Copilot CLI、Gemini CLI、Aider、Factory Droid、Pi Coding Agent、Goose、Cursor Agent、Continue 和 Cline；这些结果会明确显示“尚无真实调用适配器”。
 - 支持手动登记 `.exe/.cmd/.bat/.js/.mjs`、Windows `.lnk` 和系统命令名。
 - Codex 当前运行环境中的 `.codex/.sandbox-bin` 内部垫片会被排除，不能登记为独立员工执行器。
@@ -102,4 +103,5 @@ node tests/fast-collaboration.integration.mjs
 node tests/local-agent-adapters.integration.mjs
 node tests/shortcut-path.integration.mjs
 node tests/results-center.ui.mjs
+node tests/executor-type-simplification.ui.mjs
 ```

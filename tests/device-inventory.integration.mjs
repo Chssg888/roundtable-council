@@ -91,6 +91,7 @@ try {
     method: "POST",
     body: JSON.stringify({ inputPath: persistedCodex.executable, adapterHint: "codex" })
   });
+  assert.equal(inspected.candidate.requiresTypeSelection, false, "名称明确的程序路径不应再要求确认类型");
   await api("/api/executors/connect", {
     method: "POST",
     body: JSON.stringify({ scanToken: inspected.candidate.scanToken, adapter: "codex", confirmed: true })
