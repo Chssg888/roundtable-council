@@ -76,6 +76,10 @@
             <span>方案决议</span>
             <small id="charter-badge">待表决</small>
           </button>
+          <button class="room-tab" data-tab="results" role="tab">
+            <span>成果中心</span>
+            <small id="results-badge">未开始</small>
+          </button>
           <button class="room-tab" data-tab="history" role="tab">
             <span>阶段记录</span>
           </button>
@@ -141,6 +145,17 @@
           任务目标
           <textarea name="brief" required rows="5" placeholder="只描述你希望最终实现什么。角色与分工交给 Agent 讨论决定。"></textarea>
         </label>
+        <fieldset class="task-mode-picker">
+          <legend>协作方式</legend>
+          <label class="task-mode-option">
+            <input type="radio" name="collaborationMode" value="formal" checked />
+            <span><strong>正式圆桌</strong><small>独立想法、异议反驳、超过八成表决、组队和会长审批</small></span>
+          </label>
+          <label class="task-mode-option">
+            <input type="radio" name="collaborationMode" value="fast" />
+            <span><strong>快速协作</strong><small>成员一次建议，议长同时形成方案与分工，再由会长直接审批</small></span>
+          </label>
+        </fieldset>
         <label>
           期望交付物
           <input name="deliverable" placeholder="例如：可运行产品、测试报告、部署说明" />

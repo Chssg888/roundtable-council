@@ -26,6 +26,10 @@ const voteControllers = new Map();
 const votePromises = new Map();
 const staffingControllers = new Map();
 const staffingPromises = new Map();
+const quickCollaborationControllers = new Map();
+const quickCollaborationPromises = new Map();
+const implementationControllers = new Map();
+const implementationPromises = new Map();
 const executorTimeoutMs = Number(process.env.EXECUTOR_TIMEOUT_MS || 240_000);
 let lastAutoSync = { checkedAt: null, added: 0, discovered: 0 };
 const scanLimits = {
@@ -1197,6 +1201,10 @@ async function ensureState() {
       }
     }
     for (const project of state.projects) {
+      if (!["formal", "fast"].includes(project.collaborationMode)) {
+        project.collaborationMode = "formal";
+        migrated = true;
+      }
       if (!Array.isArray(project.successCriteria)) {
         project.successCriteria = [];
         migrated = true;
@@ -1252,6 +1260,10 @@ async function ensureState() {
       }
       if (project.executionPlan === undefined) {
         project.executionPlan = null;
+        migrated = true;
+      }
+      if (project.implementation === undefined) {
+        project.implementation = null;
         migrated = true;
       }
       for (const item of project.messages || []) {
@@ -2846,13 +2858,13 @@ function executorConversationFingerprint(agent) {
   return agent.capabilityManifest?.fingerprint || agent.configRef?.checksum || `${agent.sourceType || agent.adapter || "agent"}:identity`;
 }
 
-async function runRealAgentTurn({ state, project, agent, prompt, signal }) {
+async function runRealAgentTurn({ state, project, agent, prompt, signal, freshThread = false }) {
   const executor = await realExecutorForAgent(agent);
   if (!executor.available) throw new Error(executor.reason || "真实执行器不可用");
   const workspace = await prepareExecutorWorkspace(project);
   const capabilityFingerprint = executorConversationFingerprint(agent);
   const previousThread = project.agentThreads?.[agent.id];
-  const threadId = previousThread?.capabilityFingerprint === capabilityFingerprint ? previousThread.threadId || "" : "";
+  const threadId = !freshThread && previousThread?.capabilityFingerprint === capabilityFingerprint ? previousThread.threadId || "" : "";
   const common = {
     executable: executor.executable,
     launchArgs: executor.launchArgs || [],
@@ -3489,6 +3501,368 @@ function launchRealStaffing(projectId, planId, controller) {
   staffingPromises.set(projectId, promise);
 }
 
+async function buildQuickContributionPrompt(state, project, agent) {
+  const base = await buildExecutorPrompt(state, project, agent);
+  return [
+    base,
+    "",
+    "这是快速协作模式。不会进行多轮异议、全员表决和再次组队；所有成员只提交一次可执行建议，议长随后综合并直接上报会长审批。",
+    "请给出：你建议的最小实施方案、你愿意承担的具体工作、需要其他成员配合的工作、必须验证的成功标准，以及应当停止或回退的条件。",
+    "明确区分事实、假设和未知项。只输出一段中文建议，控制在 450 字以内。"
+  ].join("\n");
+}
+
+async function buildQuickSynthesisPrompt(state, project, chair, contributions) {
+  const tuning = await agentInstructions(chair);
+  const participantIds = project.participants || [];
+  const contributionText = contributions.map((item) => (
+    `- ${item.agent.name}（${item.agent.id}）：${item.text}`
+  )).join("\n");
+  return [
+    `你是快速协作议长「${chair.name}」。身份规则：${tuning || chair.description || "综合成员建议并形成最小可交付方案"}`,
+    `会长任务：${project.title}｜${project.brief}`,
+    `预期交付：${project.deliverable}`,
+    `成功标准：${project.successCriteria?.join("；") || "会长尚未明确"}`,
+    `限制条件：${project.constraints?.join("；") || "暂无补充限制"}`,
+    "",
+    "成员一次性协作建议：",
+    contributionText,
+    "",
+    "快速模式不进行全员投票。你必须综合全部建议，生成一份可由会长直接审批的方案，并选择单人或多人实施。executorIds 只能来自以下成员 ID：",
+    participantIds.join("、"),
+    "facts 每条必须标注来源；不得把共识当成事实。没有明确成功标准时必须写入 unknowns。方案必须包含验证步骤和失败退出条件。",
+    "只输出 JSON，不要 Markdown：",
+    '{"summary":"议长综合说明","proposal":{"title":"方案标题","summary":"方案摘要","steps":["实施步骤"],"facts":["事实（来源：会长任务原文或成员名的快速协作建议）"],"assumptions":["待验证假设"],"unknowns":["未知项"],"verificationSteps":["验证步骤"],"failureConditions":["停止或回退条件"]},"staffing":{"mode":"single或collaboration","executorIds":["成员ID"],"reason":"选择理由"}}'
+  ].join("\n");
+}
+
+async function runQuickCollaboration(projectId, runId, controller) {
+  try {
+    let state = await ensureState();
+    let project = findProject(state, projectId);
+    if (!project || project.meetingSession?.runId !== runId || project.meetingSession.status !== "running") return;
+    const participants = projectParticipants(project, state.agents);
+    if (!participants.length) throw new Error("快速协作中没有可参与成员");
+
+    project.meetingSession.stage = "quick";
+    project.meetingSession.activeAgentIds = participants.map((agent) => agent.id);
+    project.meetingSession.updatedAt = now();
+    await writeState(state);
+
+    const rawContributions = await Promise.all(participants.map(async (agent) => {
+      try {
+        const prompt = await buildQuickContributionPrompt(state, project, agent);
+        const result = await runRealAgentTurn({ state, project, agent, prompt, signal: controller.signal });
+        return { agent, result, text: result.text.slice(0, 6_000) };
+      } catch (error) {
+        return { agent, error };
+      }
+    }));
+    const failures = rawContributions.filter((item) => !item.result);
+    if (failures.length) throw new Error(`${failures.map((item) => item.agent.name).join("、")} 未能完成快速协作建议`);
+
+    state = await ensureState();
+    project = findProject(state, projectId);
+    if (!project || project.meetingSession?.runId !== runId || controller.signal.aborted) return;
+    for (const item of rawContributions) {
+      persistAgentThread(project, item.agent, item.result);
+      accumulateMeetingUsage(project.meetingSession, item.result);
+      project.messages.push(message(item.agent.id, item.text, "quick_contribution", realMessageExtra(item.result, "quick")));
+    }
+
+    const chair = state.agents.find((agent) => agent.id === project.meetingChairId) || participants[0];
+    project.meetingSession.stage = "closing";
+    project.meetingSession.activeAgentIds = [chair.id];
+    await writeState(state);
+    const synthesisPrompt = await buildQuickSynthesisPrompt(state, project, chair, rawContributions);
+    const synthesisResult = await runRealAgentTurn({ state, project, agent: chair, prompt: synthesisPrompt, signal: controller.signal });
+    const payload = extractJsonObject(synthesisResult.text);
+    const decision = normalizeModeratorDecision(payload);
+    if (!decision.proposal) throw new Error("议长没有生成快速协作方案");
+    const missingSections = proposalReadinessErrors(decision.proposal);
+    if (missingSections.length) throw new Error(`快速协作方案缺少${missingSections.join("、")}`);
+    const staffing = normalizeStaffingRecommendation(payload?.staffing, chair.id, participants.map((agent) => agent.id));
+    if (!staffing) throw new Error("议长没有生成有效的快速协作分工");
+
+    state = await ensureState();
+    project = findProject(state, projectId);
+    if (!project || project.meetingSession?.runId !== runId || controller.signal.aborted) return;
+    persistAgentThread(project, chair, synthesisResult);
+    accumulateMeetingUsage(project.meetingSession, synthesisResult);
+    project.messages.push(message(chair.id, decision.summary.slice(0, 2_000), "moderation", realMessageExtra(synthesisResult, "quick-closing")));
+    project.candidateProposal = {
+      ...decision.proposal,
+      proposedBy: chair.id,
+      round: 1,
+      updatedAt: now()
+    };
+    project.proposalVote = null;
+    project.executionPlan = {
+      id: uid("execution-plan"),
+      mode: staffing.choice,
+      modeLabel: staffing.choice === "single" ? "单一成员执行" : "多成员协作执行",
+      reason: staffing.reason,
+      executors: staffing.executorIds.map((agentId, index) => {
+        const selected = state.agents.find((agent) => agent.id === agentId);
+        return {
+          agentId,
+          role: index === 0 ? "实施负责人" : `${selected?.strengths?.[0] || "专项"}协作成员`,
+          owns: index === 0 ? "整合成员建议、生成最终交付并报告验证结果" : `负责${selected?.strengths?.slice(0, 2).join("、") || "专项内容"}并提供可核对证据`
+        };
+      }),
+      modeVotes: [],
+      approvalPercent: null,
+      status: "submitted-to-chair",
+      createdAt: now(),
+      submittedAt: now(),
+      quickMode: true,
+      error: ""
+    };
+    Object.assign(project.meetingSession, {
+      status: "ended",
+      stage: "ended",
+      activeAgentIds: [],
+      completedAgentIds: participants.map((agent) => agent.id),
+      round: 1,
+      endedAt: now(),
+      updatedAt: now(),
+      lastError: ""
+    });
+    project.discussionRound = 1;
+    project.phase = "chair_review";
+    project.history.push({
+      id: uid("event"),
+      label: "快速协作方案完成",
+      detail: `${participants.length} 名成员一次建议 · 议长综合分工 · 等待会长审批`,
+      createdAt: now()
+    });
+    await writeState(state);
+  } catch (error) {
+    const state = await ensureState();
+    const project = findProject(state, projectId);
+    if (project?.meetingSession?.runId === runId && project.meetingSession.status !== "ended") {
+      project.meetingSession.status = "error";
+      project.meetingSession.stage = "idle";
+      project.meetingSession.activeAgentIds = [];
+      project.meetingSession.lastError = String(error.message || "快速协作失败").slice(0, 300);
+      project.meetingSession.updatedAt = now();
+      project.messages.push(message("system", `快速协作暂停：${project.meetingSession.lastError}`, "system"));
+      await writeState(state);
+    }
+  }
+}
+
+function launchQuickCollaboration(projectId, runId, controller) {
+  const promise = runQuickCollaboration(projectId, runId, controller)
+    .catch((error) => console.warn(`快速协作失败：${error.message}`))
+    .finally(() => {
+      const current = quickCollaborationControllers.get(projectId);
+      if (current?.runId === runId) quickCollaborationControllers.delete(projectId);
+      quickCollaborationPromises.delete(projectId);
+    });
+  quickCollaborationControllers.set(projectId, { runId, controller });
+  quickCollaborationPromises.set(projectId, promise);
+}
+
+const textArtifactExtensions = new Set([
+  ".md", ".txt", ".json", ".jsonl", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx",
+  ".html", ".css", ".scss", ".svg", ".xml", ".yaml", ".yml", ".toml", ".ini",
+  ".py", ".java", ".go", ".rs", ".sql", ".sh", ".ps1", ".bat", ".cmd", ".csv"
+]);
+
+function safeArtifactPath(value) {
+  const normalized = String(value || "").trim().replaceAll("\\", "/").replace(/^\.\//, "");
+  if (!normalized || normalized.length > 180 || normalized.startsWith("/") || /^[A-Za-z]:\//.test(normalized)) return "";
+  const segments = normalized.split("/");
+  if (segments.some((segment) => !segment || segment === "." || segment === ".." || /[\u0000-\u001f<>:\"|?*]/.test(segment))) return "";
+  if (!textArtifactExtensions.has(path.extname(normalized).toLowerCase())) return "";
+  return segments.join("/");
+}
+
+function normalizeImplementationResponse(payload) {
+  const artifacts = (Array.isArray(payload?.artifacts) ? payload.artifacts : []).slice(0, 16).map((artifact) => ({
+    path: safeArtifactPath(artifact?.path),
+    content: String(artifact?.content || "")
+  })).filter((artifact) => artifact.path && artifact.content);
+  const checks = (Array.isArray(payload?.checks) ? payload.checks : []).slice(0, 20).map((check) => {
+    const status = ["passed", "failed", "not-verified"].includes(String(check?.status)) ? String(check.status) : "not-verified";
+    return {
+      criterion: String(check?.criterion || "未命名检查").trim().slice(0, 300),
+      status,
+      evidence: String(check?.evidence || "实施成员未提供证据").trim().slice(0, 1_000)
+    };
+  });
+  return {
+    summary: String(payload?.summary || "实施成员已返回成果。 ").trim().slice(0, 3_000),
+    artifacts,
+    checks,
+    openIssues: normalizeTextList(payload?.openIssues, 20, 500)
+  };
+}
+
+async function buildImplementationPrompt(state, project, agent, role, contributions = []) {
+  const tuning = await agentInstructions(agent);
+  const proposal = project.proposalVote || project.candidateProposal;
+  const contributionContext = contributions.length
+    ? JSON.stringify(contributions.map((item) => ({
+      member: item.agent.name,
+      role: item.role,
+      summary: item.payload.summary,
+      artifacts: item.payload.artifacts,
+      checks: item.payload.checks,
+      openIssues: item.payload.openIssues
+    }))).slice(0, 60_000)
+    : "无其他成员草案；请独立完成。";
+  return [
+    `你是已经由会长批准的实施成员「${agent.name}」。你的长期身份说明：${tuning || agent.description || "未提供补充身份说明"}`,
+    `你的本次角色：${role.role}。责任范围：${role.owns}`,
+    "",
+    `任务：${project.title}`,
+    `目标：${project.brief}`,
+    `交付物：${project.deliverable}`,
+    `成功标准：${project.successCriteria?.join("；") || "会长尚未明确"}`,
+    `限制条件：${project.constraints?.join("；") || "暂无补充限制"}`,
+    `批准方案：${proposal?.title || project.title}｜${proposal?.summary || project.brief}`,
+    `实施步骤：${proposal?.steps?.join("；") || "未记录"}`,
+    `验证步骤：${proposal?.verificationSteps?.join("；") || "未记录"}`,
+    `失败退出条件：${proposal?.failureConditions?.join("；") || "未记录"}`,
+    "",
+    "其他实施成员已经提交的草案（如果有）：",
+    contributionContext,
+    "",
+    "这是平台受控成果生成，不是任意电脑操作。不要调用工具、不要执行命令、不要联网、不要发送消息，也不要自行修改文件。你只通过下面的 JSON 返回文本成果，平台只会把合法相对路径写入本任务独立的 deliverables 目录。",
+    "生成可直接交付的完整文件；不要只给提纲。path 必须是相对路径并带常见文本扩展名。checks 是实施成员报告，不得把未运行的测试标记为 passed；没有实际证据时必须使用 not-verified。",
+    "只输出 JSON，不要 Markdown 代码围栏：",
+    '{"summary":"本次实施总结","artifacts":[{"path":"README.md","content":"完整文件内容"}],"checks":[{"criterion":"成功标准或检查项","status":"passed或failed或not-verified","evidence":"实际证据或尚未验证原因"}],"openIssues":["仍待会长处理的问题"]}'
+  ].join("\n");
+}
+
+async function persistImplementationArtifacts(project, payload) {
+  if (!payload.artifacts.length) throw new Error("实施负责人没有返回任何可保存的文本成果");
+  const workspace = await prepareExecutorWorkspace(project);
+  const deliverablesDir = path.join(workspace, "deliverables");
+  await mkdir(deliverablesDir, { recursive: true });
+  let totalBytes = 0;
+  const saved = [];
+  for (const artifact of payload.artifacts) {
+    const bytes = Buffer.byteLength(artifact.content, "utf8");
+    if (bytes > 300_000) throw new Error(`成果文件 ${artifact.path} 超过 300KB 安全上限`);
+    totalBytes += bytes;
+    if (totalBytes > 1_500_000) throw new Error("本次成果文件总量超过 1.5MB 安全上限");
+    const destination = path.resolve(deliverablesDir, ...artifact.path.split("/"));
+    const rootPrefix = `${path.resolve(deliverablesDir)}${path.sep}`;
+    if (!destination.startsWith(rootPrefix)) throw new Error(`成果路径越界：${artifact.path}`);
+    await mkdir(path.dirname(destination), { recursive: true });
+    await writeFile(destination, artifact.content, "utf8");
+    saved.push({
+      path: artifact.path,
+      bytes,
+      checksum: crypto.createHash("sha256").update(artifact.content).digest("hex"),
+      createdAt: now()
+    });
+  }
+  return saved;
+}
+
+function implementationUsage(results) {
+  return results.reduce((total, item) => {
+    const usage = item.result?.usage || {};
+    total.invocations += 1;
+    total.inputTokens += Number(usage.input_tokens ?? usage.inputTokens ?? 0) || 0;
+    total.cachedInputTokens += Number(usage.cached_input_tokens ?? usage.cachedInputTokens ?? 0) || 0;
+    total.outputTokens += Number(usage.output_tokens ?? usage.outputTokens ?? 0) || 0;
+    total.totalCostUsd += Number(usage.total_cost_usd ?? usage.totalCostUsd ?? 0) || 0;
+    return total;
+  }, { invocations: 0, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, totalCostUsd: 0 });
+}
+
+async function runControlledImplementation(projectId, runId, controller) {
+  try {
+    let state = await ensureState();
+    let project = findProject(state, projectId);
+    if (!project || project.implementation?.runId !== runId || project.implementation.status !== "running") return;
+    const roles = project.executionPlan?.executors || [];
+    const executionMembers = roles.map((role) => ({ role, agent: state.agents.find((agent) => agent.id === role.agentId) })).filter((item) => item.agent);
+    if (!executionMembers.length) throw new Error("没有已批准的实施成员");
+    const unsupported = executionMembers.filter((item) => !["codex", "claude-code"].includes(item.agent.sourceType || item.agent.adapter));
+    if (unsupported.length) throw new Error(`${unsupported.map((item) => item.agent.name).join("、")} 当前只能参会，尚不支持受控成果生成`);
+    const connections = await Promise.all(executionMembers.map(async (item) => ({ ...item, executor: await realExecutorForAgent(item.agent) })));
+    const disconnected = connections.filter((item) => !item.executor.available);
+    if (disconnected.length) throw new Error(`${disconnected.map((item) => item.agent.name).join("、")} 的真实执行器不可用`);
+
+    const leader = executionMembers[0];
+    const collaborators = executionMembers.slice(1);
+    const rawContributions = await Promise.all(collaborators.map(async ({ agent, role }) => {
+      try {
+        const prompt = await buildImplementationPrompt(state, project, agent, role, []);
+        const result = await runRealAgentTurn({ state, project, agent, prompt, signal: controller.signal, freshThread: true });
+        const payload = normalizeImplementationResponse(extractJsonObject(result.text));
+        if (!payload.summary || (!payload.artifacts.length && !payload.openIssues.length)) throw new Error("没有返回有效成果 JSON");
+        return { agent, role, result, payload };
+      } catch (error) {
+        return { agent, role, error };
+      }
+    }));
+    const contributionFailures = rawContributions.filter((item) => !item.result);
+    if (contributionFailures.length) throw new Error(`${contributionFailures.map((item) => item.agent.name).join("、")} 未能完成实施草案`);
+    if (controller.signal.aborted) return;
+
+    const leaderPrompt = await buildImplementationPrompt(state, project, leader.agent, leader.role, rawContributions);
+    const leaderResult = await runRealAgentTurn({ state, project, agent: leader.agent, prompt: leaderPrompt, signal: controller.signal, freshThread: true });
+    const finalPayload = normalizeImplementationResponse(extractJsonObject(leaderResult.text));
+    if (!finalPayload.artifacts.length) throw new Error("实施负责人没有返回合法的最终成果文件");
+    const artifacts = await persistImplementationArtifacts(project, finalPayload);
+    const allResults = [...rawContributions, { agent: leader.agent, role: leader.role, result: leaderResult, payload: finalPayload }];
+
+    state = await ensureState();
+    project = findProject(state, projectId);
+    if (!project || project.implementation?.runId !== runId || controller.signal.aborted) return;
+    Object.assign(project.implementation, {
+      status: "awaiting-acceptance",
+      summary: finalPayload.summary,
+      artifacts,
+      checks: finalPayload.checks,
+      openIssues: finalPayload.openIssues,
+      memberReports: allResults.map((item) => ({
+        agentId: item.agent.id,
+        role: item.role.role,
+        summary: item.payload.summary,
+        artifactCount: item.payload.artifacts.length,
+        reportedAt: now(),
+        evidenceSource: "real-executor-response"
+      })),
+      usage: implementationUsage(allResults),
+      completedAt: now(),
+      error: ""
+    });
+    project.messages.push(message("system", `受控实施完成：生成 ${artifacts.length} 个文本成果，等待会长逐项验收。成员报告不等于独立验证结果。`, "system"));
+    project.history.push({ id: uid("event"), label: "受控成果生成完成", detail: `${artifacts.length} 个文件 · 等待会长验收`, createdAt: now() });
+    await writeState(state);
+  } catch (error) {
+    const state = await ensureState();
+    const project = findProject(state, projectId);
+    if (project?.implementation?.runId === runId) {
+      project.implementation.status = controller.signal.aborted ? "cancelled" : "error";
+      project.implementation.error = String(error.message || "受控实施失败").slice(0, 500);
+      project.implementation.updatedAt = now();
+      project.messages.push(message("system", `${controller.signal.aborted ? "会长已停止实施" : "受控实施暂停"}：${project.implementation.error}`, "system"));
+      await writeState(state);
+    }
+  }
+}
+
+function launchControlledImplementation(projectId, runId, controller) {
+  const promise = runControlledImplementation(projectId, runId, controller)
+    .catch((error) => console.warn(`受控实施失败：${error.message}`))
+    .finally(() => {
+      const current = implementationControllers.get(projectId);
+      if (current?.runId === runId) implementationControllers.delete(projectId);
+      implementationPromises.delete(projectId);
+    });
+  implementationControllers.set(projectId, { runId, controller });
+  implementationPromises.set(projectId, promise);
+}
+
 async function handleApi(req, res, url) {
   const state = await ensureState();
 
@@ -3633,6 +4007,7 @@ async function handleApi(req, res, url) {
       title: body.title.trim(),
       brief: body.brief.trim(),
       deliverable: body.deliverable?.trim() || "由团队讨论后提出",
+      collaborationMode: body.collaborationMode === "fast" ? "fast" : "formal",
       successCriteria: normalizeTextList(body.successCriteria, 10, 300),
       constraints: normalizeTextList(body.constraints, 10, 300),
       phase: "briefing",
@@ -3643,18 +4018,58 @@ async function handleApi(req, res, url) {
       candidateProposal: null,
       proposalVote: null,
       executionPlan: null,
+      implementation: null,
       createdAt: now(),
       charter: null,
       messages: [
         message("human", body.brief.trim(), "human"),
-        message("system", "会长已发布任务。下一步选择参会成员，由会议议长向圆桌正式提出议题。", "system")
+        message("system", body.collaborationMode === "fast"
+          ? "会长已发布快速协作任务。下一步选择成员，由他们一次提交分工建议并形成待审批方案。"
+          : "会长已发布正式圆桌任务。下一步选择参会成员，由会议议长向圆桌正式提出议题。", "system")
       ],
-      history: [{ id: uid("event"), label: "会长发布任务", detail: "等待选择圆桌成员", createdAt: now() }]
+      history: [{
+        id: uid("event"),
+        label: "会长发布任务",
+        detail: `${body.collaborationMode === "fast" ? "快速协作" : "正式圆桌"} · 等待选择成员`,
+        createdAt: now()
+      }]
     };
     state.projects.unshift(project);
     state.activeProjectId = project.id;
     await writeState(state);
     return sendJson(res, 201, state);
+  }
+
+  const artifactMatch = url.pathname.match(/^\/api\/projects\/([^/]+)\/artifacts\/(.+)$/);
+  if (req.method === "GET" && artifactMatch) {
+    const project = findProject(state, artifactMatch[1]);
+    if (!project) return sendJson(res, 404, { error: "未找到项目" });
+    let relativePath = "";
+    try {
+      relativePath = decodeURIComponent(artifactMatch[2]).replaceAll("\\", "/");
+    } catch {
+      return sendJson(res, 400, { error: "成果路径无效" });
+    }
+    const artifact = project.implementation?.artifacts?.find((item) => item.path === relativePath);
+    if (!artifact) return sendJson(res, 404, { error: "成果文件不存在或不属于本次交付" });
+    const safePath = safeArtifactPath(relativePath);
+    if (!safePath) return sendJson(res, 403, { error: "成果路径不安全" });
+    const deliverablesDir = path.join(workspacesDir, project.id.replace(/[^a-zA-Z0-9_-]/g, "_"), "deliverables");
+    const filePath = path.resolve(deliverablesDir, ...safePath.split("/"));
+    if (!filePath.startsWith(`${path.resolve(deliverablesDir)}${path.sep}`)) return sendJson(res, 403, { error: "成果路径越界" });
+    try {
+      const content = await readFile(filePath);
+      res.writeHead(200, {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Content-Disposition": `${url.searchParams.get("download") === "1" ? "attachment" : "inline"}; filename*=UTF-8''${encodeURIComponent(path.basename(safePath))}`,
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store"
+      });
+      res.end(content);
+      return true;
+    } catch {
+      return sendJson(res, 404, { error: "成果文件已不存在" });
+    }
   }
 
   const deleteProjectMatch = url.pathname.match(/^\/api\/projects\/([^/]+)$/);
@@ -3665,6 +4080,8 @@ async function handleApi(req, res, url) {
     meetingControllers.get(deletedProject.id)?.controller.abort();
     voteControllers.get(deletedProject.id)?.controller.abort();
     staffingControllers.get(deletedProject.id)?.controller.abort();
+    quickCollaborationControllers.get(deletedProject.id)?.controller.abort();
+    implementationControllers.get(deletedProject.id)?.controller.abort();
     if (state.activeProjectId === deletedProject.id) {
       state.activeProjectId = state.projects[projectIndex]?.id || state.projects[projectIndex - 1]?.id || state.projects[0]?.id || null;
     }
@@ -3797,16 +4214,63 @@ async function handleApi(req, res, url) {
     return sendJson(res, 201, state);
   }
 
-  const match = url.pathname.match(/^\/api\/projects\/([^/]+)\/(assemble|meeting-start|meeting-round|meeting-end|discuss|vote|charter|staffing|report|decision|message|execute)$/);
+  const match = url.pathname.match(/^\/api\/projects\/([^/]+)\/(assemble|quick-start|quick-stop|meeting-start|meeting-round|meeting-end|discuss|vote|charter|staffing|report|decision|implementation-start|implementation-stop|acceptance|message|execute)$/);
   if (!match || req.method !== "POST") return false;
 
   const [, projectId, action] = match;
   const project = findProject(state, projectId);
   if (!project) return sendJson(res, 404, { error: "未找到项目" });
 
+  if (action === "quick-start") {
+    const body = await readBody(req);
+    if (body.authorized !== true) return sendJson(res, 403, { error: "只有会长确认后才能启动快速协作" });
+    if (project.collaborationMode !== "fast") return sendJson(res, 409, { error: "这个任务使用正式圆桌模式" });
+    if (project.phase !== "deliberation") return sendJson(res, 409, { error: "当前阶段不能启动快速协作" });
+    if (project.meetingSession?.status === "running") return sendJson(res, 409, { error: "快速协作正在进行" });
+    const participants = projectParticipants(project, state.agents);
+    if (!participants.length) return sendJson(res, 400, { error: "请先选择协作成员" });
+    const connections = await Promise.all(participants.map(async (agent) => ({ agent, executor: await realExecutorForAgent(agent) })));
+    const disconnected = connections.filter((item) => !item.executor.available);
+    if (disconnected.length) {
+      return sendJson(res, 409, { error: `以下成员没有真实执行器：${disconnected.map((item) => item.agent.name).join("、")}` });
+    }
+    const runId = uid("quick");
+    const controller = new AbortController();
+    project.meetingSession = {
+      ...createMeetingSession("running"),
+      stage: "opening",
+      runId,
+      startedAt: now(),
+      updatedAt: now()
+    };
+    project.candidateProposal = null;
+    project.proposalVote = null;
+    project.executionPlan = null;
+    project.messages.push(message("system", `会长启动快速协作：${participants.length} 名成员将一次提交建议，议长随后综合方案与分工。`, "system"));
+    project.history.push({ id: uid("event"), label: "启动快速协作", detail: `${participants.length} 名真实成员 · 一次建议后直接上报审批`, createdAt: now() });
+    await writeState(state);
+    launchQuickCollaboration(project.id, runId, controller);
+    return sendJson(res, 202, state);
+  }
+
+  if (action === "quick-stop") {
+    if (project.collaborationMode !== "fast" || project.meetingSession?.status !== "running") return sendJson(res, 409, { error: "当前没有正在运行的快速协作" });
+    quickCollaborationControllers.get(project.id)?.controller.abort();
+    project.meetingSession.status = "ended";
+    project.meetingSession.stage = "ended";
+    project.meetingSession.activeAgentIds = [];
+    project.meetingSession.endedAt = now();
+    project.meetingSession.updatedAt = now();
+    project.messages.push(message("system", "会长已停止快速协作；未完成的方案不会进入审批。", "system"));
+    project.history.push({ id: uid("event"), label: "会长停止快速协作", detail: "未完成方案，不进入审批", createdAt: now() });
+    await writeState(state);
+    return sendJson(res, 200, state);
+  }
+
   if (action === "meeting-start" || action === "meeting-round") {
     const body = await readBody(req);
     if (body.authorized !== true) return sendJson(res, 403, { error: "只有会长确认后才能启动真实会议" });
+    if (project.collaborationMode === "fast") return sendJson(res, 409, { error: "快速协作任务不进入多轮正式会议" });
     if (project.phase !== "deliberation") return sendJson(res, 409, { error: "当前阶段不能启动思想碰撞" });
     if (project.meetingSession?.status === "running") return sendJson(res, 409, { error: "真实会议正在进行" });
     if (action === "meeting-start" && project.meetingSession?.status === "active") return sendJson(res, 409, { error: "本轮已经完成，请选择开始下一轮或结束会议" });
@@ -3839,6 +4303,7 @@ async function handleApi(req, res, url) {
     project.candidateProposal = null;
     project.proposalVote = null;
     project.executionPlan = null;
+    project.implementation = null;
     project.messages.push(message("system", `会长已授权开始第 ${(project.meetingSession.round || 0) + 1} 轮真实会议。成员将先并行提交独立想法，再自主报名异议。`, "system"));
     project.history.push({ id: uid("event"), label: "会长启动真实会议", detail: `${participants.length} 名成员 · 只读会议权限`, createdAt: now() });
     await writeState(state);
@@ -3985,11 +4450,19 @@ async function handleApi(req, res, url) {
     project.candidateProposal = null;
     project.proposalVote = null;
     project.executionPlan = null;
+    project.implementation = null;
     const meetingChair = selectMeetingChair(project, state.agents);
     project.meetingChairId = meetingChair?.id || validIds[0];
     const participantNames = validIds.map((id) => state.agents.find((agent) => agent.id === id)?.name).filter(Boolean);
-    project.messages.push(message("system", `圆桌房间已建立：${participantNames.join("、")} 入席，${meetingChair?.name || "首位成员"} 担任主持人。成员尚未调用；等待会长开始真实会议。`, "system"));
-    project.history.push({ id: uid("event"), label: "圆桌房间建立", detail: `${participantNames.length} 名真实执行器成员入席 · 等待会长开始`, createdAt: now() });
+    project.messages.push(message("system", project.collaborationMode === "fast"
+      ? `快速协作房间已建立：${participantNames.join("、")} 入席，${meetingChair?.name || "首位成员"} 担任议长。成员尚未调用；等待会长开始。`
+      : `圆桌房间已建立：${participantNames.join("、")} 入席，${meetingChair?.name || "首位成员"} 担任主持人。成员尚未调用；等待会长开始真实会议。`, "system"));
+    project.history.push({
+      id: uid("event"),
+      label: project.collaborationMode === "fast" ? "快速协作房间建立" : "圆桌房间建立",
+      detail: `${participantNames.length} 名真实执行器成员入席 · 等待会长开始`,
+      createdAt: now()
+    });
     await writeState(state);
     return sendJson(res, 200, state);
   }
@@ -3999,6 +4472,7 @@ async function handleApi(req, res, url) {
   }
 
   if (action === "vote" || action === "charter") {
+    if (project.collaborationMode === "fast") return sendJson(res, 409, { error: "快速协作由会长直接审批，不进行全员表决" });
     if (project.phase !== "deliberation") return sendJson(res, 409, { error: "当前不能发起方案表决" });
     if (project.meetingSession?.status !== "ended") return sendJson(res, 409, { error: "请先由会长结束会议，再发起表决" });
     if (!project.candidateProposal) return sendJson(res, 409, { error: "尚未形成真实候选方案，不能表决" });
@@ -4033,6 +4507,7 @@ async function handleApi(req, res, url) {
   }
 
   if (action === "staffing") {
+    if (project.collaborationMode === "fast") return sendJson(res, 409, { error: "快速协作已由议长同时完成分工" });
     if (project.phase !== "voting" || !project.proposalVote?.passed) return sendJson(res, 409, { error: "方案必须获得超过八成赞成票后才能安排实施" });
     if (project.executionPlan?.status === "running") return sendJson(res, 409, { error: "成员正在推荐实施方式与具体成员" });
     const planId = uid("execution-plan");
@@ -4045,6 +4520,7 @@ async function handleApi(req, res, url) {
   }
 
   if (action === "report") {
+    if (project.collaborationMode === "fast") return sendJson(res, 409, { error: "快速协作方案已经直接上报会长" });
     if (project.phase !== "staffing" || project.executionPlan?.status !== "team-approved") return sendJson(res, 409, { error: "请先完成真实执行组队" });
     project.phase = "chair_review";
     project.executionPlan.status = "submitted-to-chair";
@@ -4057,16 +4533,29 @@ async function handleApi(req, res, url) {
 
   if (action === "decision") {
     const body = await readBody(req);
-    if (project.phase !== "chair_review" || !project.executionPlan || !project.proposalVote?.passed) return sendJson(res, 409, { error: "当前没有等待会长审批的圆桌决议" });
+    const formalReady = project.collaborationMode !== "fast" && project.proposalVote?.passed;
+    const fastReady = project.collaborationMode === "fast" && project.candidateProposal && project.executionPlan?.quickMode;
+    if (project.phase !== "chair_review" || !project.executionPlan || (!formalReady && !fastReady)) return sendJson(res, 409, { error: "当前没有等待会长审批的有效方案" });
     if (body.decision === "approve") {
       project.phase = "execution";
       project.executionPlan.status = "chair-approved";
       project.executionPlan.approvedAt = now();
+      project.implementation = {
+        id: uid("implementation"),
+        status: "awaiting-start",
+        runId: null,
+        artifacts: [],
+        checks: [],
+        openIssues: [],
+        memberReports: [],
+        approvedAt: now(),
+        error: ""
+      };
       project.messages.push(
         message("human", body.feedback?.trim() || "批准圆桌决议，进入待实施状态。", "human"),
-        message("system", "会长批准已记录。当前版本尚未开放通用实施接线，不会自动修改文件、运行命令或操作外部服务。", "system")
+        message("system", "会长批准已记录。实施不会自动开始；会长需要在成果中心再次确认。平台只允许经验证的 Codex 或 Claude Code 返回文本成果，并写入本任务独立目录，不开放任意终端、网络或外部服务。", "system")
       );
-      project.history.push({ id: uid("event"), label: "会长批准方案", detail: "超过八成表决方案进入待实施状态；实施接线尚未开放", createdAt: now() });
+      project.history.push({ id: uid("event"), label: "会长批准方案", detail: "方案进入待实施状态 · 等待会长单独启动受控成果生成", createdAt: now() });
     } else if (body.decision === "revise") {
       project.decisionArchive ||= [];
       project.decisionArchive.push({ proposalVote: project.proposalVote, executionPlan: project.executionPlan, archivedAt: now() });
@@ -4074,18 +4563,81 @@ async function handleApi(req, res, url) {
       project.candidateProposal = null;
       project.proposalVote = null;
       project.executionPlan = null;
+      project.implementation = null;
       project.meetingSession.status = "ready";
       project.meetingSession.stage = "idle";
       project.meetingSession.activeAgentIds = [];
       project.meetingSession.endedAt = null;
       project.meetingSession.updatedAt = now();
+      const revisionInstruction = project.collaborationMode === "fast"
+        ? "会长要求修订，任务已退回快速协作。成员需要重新提出建议，再由议长整合方案与分工。"
+        : "会长要求修订，议题已退回圆桌会议。必须重新表决并再次超过八成。";
       project.messages.push(
-        message("human", body.feedback?.trim() || "请根据意见重新进行思想碰撞和表决。", "human"),
-        message("system", "会长要求修订，议题已退回圆桌会议。必须重新表决并再次超过八成。", "system")
+        message("human", body.feedback?.trim() || (project.collaborationMode === "fast" ? "请根据意见重新进行快速协作。" : "请根据意见重新进行思想碰撞和表决。"), "human"),
+        message("system", revisionInstruction, "system")
       );
-      project.history.push({ id: uid("event"), label: "会长退回修订", detail: body.feedback?.trim() || "需要重新讨论和表决", createdAt: now() });
+      project.history.push({ id: uid("event"), label: "会长退回修订", detail: body.feedback?.trim() || (project.collaborationMode === "fast" ? "需要重新快速协作" : "需要重新讨论和表决"), createdAt: now() });
     } else {
       return sendJson(res, 400, { error: "无效审批操作" });
+    }
+    await writeState(state);
+    return sendJson(res, 200, state);
+  }
+
+  if (action === "implementation-start") {
+    const body = await readBody(req);
+    if (body.authorized !== true) return sendJson(res, 403, { error: "只有会长再次确认后才能开始实施" });
+    if (project.phase !== "execution" || project.executionPlan?.status !== "chair-approved") return sendJson(res, 409, { error: "方案尚未获得会长批准" });
+    if (project.implementation?.status === "running") return sendJson(res, 409, { error: "受控实施正在进行" });
+    if (project.implementation?.status === "accepted") return sendJson(res, 409, { error: "本次成果已经由会长验收通过" });
+    const runId = uid("implementation-run");
+    const controller = new AbortController();
+    project.implementation ||= { id: uid("implementation"), artifacts: [], checks: [], openIssues: [], memberReports: [] };
+    Object.assign(project.implementation, {
+      status: "running",
+      runId,
+      startedAt: now(),
+      updatedAt: now(),
+      error: "",
+      artifacts: [],
+      checks: [],
+      openIssues: [],
+      memberReports: []
+    });
+    project.messages.push(message("system", "会长已单独确认开始受控实施。实施成员只能返回文本成果 JSON；平台只写入当前任务的 deliverables 目录。", "system"));
+    project.history.push({ id: uid("event"), label: "会长启动受控实施", detail: `${project.executionPlan.executors?.length || 0} 名批准成员 · 独立任务成果目录`, createdAt: now() });
+    await writeState(state);
+    launchControlledImplementation(project.id, runId, controller);
+    return sendJson(res, 202, state);
+  }
+
+  if (action === "implementation-stop") {
+    if (project.implementation?.status !== "running") return sendJson(res, 409, { error: "当前没有正在运行的实施任务" });
+    implementationControllers.get(project.id)?.controller.abort();
+    project.implementation.status = "cancelled";
+    project.implementation.error = "会长手动停止";
+    project.implementation.updatedAt = now();
+    project.history.push({ id: uid("event"), label: "会长停止实施", detail: "正在运行的真实执行器调用已请求终止", createdAt: now() });
+    await writeState(state);
+    return sendJson(res, 200, state);
+  }
+
+  if (action === "acceptance") {
+    const body = await readBody(req);
+    if (project.phase !== "execution" || project.implementation?.status !== "awaiting-acceptance") return sendJson(res, 409, { error: "当前没有等待会长验收的成果" });
+    if (body.decision === "accept") {
+      project.implementation.status = "accepted";
+      project.implementation.acceptedAt = now();
+      project.implementation.acceptanceFeedback = String(body.feedback || "会长确认成果达到当前任务要求").trim().slice(0, 1_000);
+      project.history.push({ id: uid("event"), label: "会长验收通过", detail: `${project.implementation.artifacts.length} 个成果文件正式归档`, createdAt: now() });
+      project.messages.push(message("human", project.implementation.acceptanceFeedback, "human"));
+    } else if (body.decision === "revise") {
+      project.implementation.status = "revision-requested";
+      project.implementation.acceptanceFeedback = String(body.feedback || "成果需要修订后重新提交").trim().slice(0, 1_000);
+      project.history.push({ id: uid("event"), label: "会长要求修订成果", detail: project.implementation.acceptanceFeedback, createdAt: now() });
+      project.messages.push(message("human", project.implementation.acceptanceFeedback, "human"));
+    } else {
+      return sendJson(res, 400, { error: "无效验收操作" });
     }
     await writeState(state);
     return sendJson(res, 200, state);

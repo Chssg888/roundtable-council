@@ -1,6 +1,6 @@
 # 圆桌会议（AI Member Council）
 
-一个本地 Web MVP：会长提出任务、选择已经导入且通过真实收发验证的成员；议长组织独立观点、异议报名、有序反驳和方案归纳。方案赞成票必须严格超过 80%，随后再确定单人或多人实施以及具体成员，最后由会长决定是否批准。
+一个本地 Web 平台：会长提出任务，选择已经导入且通过真实收发验证的成员。正式圆桌由议长组织独立观点、异议报名、有序反驳和方案归纳，方案赞成票必须严格超过 80%；快速协作则让每位成员提出一次建议，由议长直接整合方案与分工。两种模式最后都由会长批准，并在二次确认后进入受控成果交付与验收。
 
 ## 事实与证据规则
 
@@ -15,6 +15,7 @@
 ## 当前已实现
 
 - 首页提出任务和查看已有任务，任务可删除；发布时可补充可检验的成功标准。
+- 新建任务可选择“正式圆桌”或“快速协作”；快速模式不会生成或显示正式投票记录。
 - 员工必须由用户扫描后确认导入，或手动上传配置；导入只保存配置快照，不会自动接入执行器。
 - 扫描 Codex、Claude Code、OpenClaw、Hermes Agent 的个人配置和项目配置。
 - 全盘深度扫描通过程序名、配置目录、快捷方式、PATH、常见包管理器和安装目录识别 14 类本机 Agent 线索。
@@ -29,6 +30,9 @@
 - 每名成员表决前都会逐项检查事实依据、假设验证办法、阻断性未知项、成功标准和回退边界。
 - 讨论、报名、反驳、归纳、投票或组队任一真实调用失败时暂停，不用模拟内容补位。
 - 方案投票严格要求赞成率超过 80%；恰好 80% 不通过。
+- 会长批准后不会自动实施；成果中心要求会长再次确认，才会调用已验证的实施成员。
+- 受控实施只接收 Agent 返回的文本成果，并写入当前任务的独立成果目录；成果、成员回报、检查项和待处理问题均可在成果中心查看。
+- 会长可验收通过或要求修订；员工履历只从真实会议消息、真实实施回报和会长验收记录生成，不创建虚构评分或业绩。
 - 数据保存在本机 JSON 文件中。
 
 ## 深度扫描边界
@@ -47,7 +51,7 @@ $env:DEEP_SCAN_MAX_DURATION_MS=45000
 - Codex：会议调用使用只读沙箱。
 - Claude Code：会议调用使用 plan 权限模式。
 - OpenClaw 与 Hermes Agent：平台会发送无工具讨论指令，但无法独立证明其本地策略不会产生副作用，建议使用会议专用身份或额外沙箱。
-- 当前“正式实施”只完成流程审批状态；通用终端授权、浏览器、邮件、日历、消息和生产部署连接器尚未实现，界面中的相关内容均标成规划。
+- 当前实施能力仅开放“平台管理的任务成果目录”中的受控文本交付，不向 Agent 开放任意文件系统、通用终端、浏览器、邮件、日历、消息或生产部署连接器；相关扩展能力仍明确标成规划或不开放。
 
 ## 运行
 
@@ -81,6 +85,7 @@ data/executor-connections.json   用户登记的程序路径和验证时间
 data/device-inventory.json       最近一次全盘扫描清单、证据和扫描范围
 data/imports/                    用户确认导入的配置快照
 data/workspaces/                 会议调用的任务上下文
+data/deliverables/               受控实施生成的任务成果
 ```
 
 ## 验证
@@ -93,6 +98,8 @@ node tests/device-inventory.integration.mjs
 node tests/anti-hallucination.integration.mjs
 node tests/executor-onboarding.integration.mjs
 node tests/real-meeting.integration.mjs
+node tests/fast-collaboration.integration.mjs
 node tests/local-agent-adapters.integration.mjs
 node tests/shortcut-path.integration.mjs
+node tests/results-center.ui.mjs
 ```

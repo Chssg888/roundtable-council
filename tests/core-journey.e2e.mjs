@@ -158,7 +158,28 @@ try {
   });
   project = state.projects.find((item) => item.id === projectId);
   assert.equal(project.phase, "execution");
-  assert.match(project.messages.at(-1).content, /不会自动修改文件/);
+  assert.equal(project.implementation.status, "awaiting-start");
+
+  await api(`/api/projects/${projectId}/implementation-start`, {
+    method: "POST",
+    body: JSON.stringify({ authorized: true })
+  });
+  state = await waitState((value) => value.projects.find((item) => item.id === projectId)?.implementation?.status === "awaiting-acceptance");
+  project = state.projects.find((item) => item.id === projectId);
+  assert.equal(project.implementation.artifacts.length, 1);
+  assert.equal(project.implementation.memberReports.length, 1);
+  assert.equal(project.implementation.memberReports[0].evidenceSource, "real-executor-response");
+
+  const artifact = await fetch(`http://127.0.0.1:${port}/api/projects/${projectId}/artifacts/deliverable.md`);
+  assert.equal(artifact.status, 200);
+  assert.match(await artifact.text(), /测试交付/);
+
+  state = await api(`/api/projects/${projectId}/acceptance`, {
+    method: "POST",
+    body: JSON.stringify({ decision: "accept", feedback: "会长已核对成果文件，正式验收通过。" })
+  });
+  project = state.projects.find((item) => item.id === projectId);
+  assert.equal(project.implementation.status, "accepted");
   console.log("PASS four-step core journey e2e");
 } finally {
   if (server.exitCode === null) server.kill();

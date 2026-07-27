@@ -5,6 +5,33 @@ export function fakeRoundtableResponse(prompt, fallbackName = "测试成员") {
     || prompt.match(/你是圆桌会议主持人「([^」]+)」/)?.[1]
     || fallbackName;
   const rosterIds = [...prompt.matchAll(/（(agent-[^）]+)）：/g)].map((match) => match[1]);
+  if (prompt.includes("这是平台受控成果生成")) {
+    return JSON.stringify({
+      summary: `${name}已生成受控文本成果。`,
+      artifacts: [{ path: "deliverable.md", content: `# 测试交付\n\n由 ${name} 生成。\n` }],
+      checks: [{ criterion: "成果文件可读取", status: "passed", evidence: "响应中包含完整文本" }],
+      openIssues: ["未执行外部环境验证"]
+    });
+  }
+  if (prompt.includes("你是快速协作议长")) {
+    return JSON.stringify({
+      summary: "已综合快速建议并完成方案与分工。",
+      proposal: {
+        title: "快速分阶段方案",
+        summary: "先生成最小成果，再核对成功标准。",
+        steps: ["生成成果", "会长验收"],
+        facts: ["会长要求形成可交付成果（来源：会长任务原文）"],
+        assumptions: ["文本成果可以覆盖当前核心目标"],
+        unknowns: ["外部运行环境尚未验证"],
+        verificationSteps: ["打开成果并逐项核对"],
+        failureConditions: ["成果不可读取时退回修订"]
+      },
+      staffing: { mode: rosterIds.length > 1 ? "collaboration" : "single", executorIds: rosterIds.slice(0, Math.max(1, Math.min(2, rosterIds.length))), reason: "按成员建议安排实施" }
+    });
+  }
+  if (prompt.includes("这是快速协作模式")) {
+    return `${name}建议先完成最小成果，并保留未验证环境为未知项。`;
+  }
   if (prompt.includes("独立陈述阶段")) {
     return `${name}的独立观点：先定义验收标准，再用最小闭环验证稳定性。`;
   }

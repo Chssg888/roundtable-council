@@ -24,6 +24,30 @@ let output;
 const liveCheckMarker = prompt.match(/ROUNDTABLE_OK_[a-fA-F0-9]+/)?.[0];
 if (liveCheckMarker) {
   output = liveCheckMarker;
+} else if (prompt.includes("这是平台受控成果生成")) {
+  output = JSON.stringify({
+    summary: `${name}已生成可供会长验收的真实文本成果。`,
+    artifacts: [{ path: "deliverable.md", content: `# 测试交付\n\n由 ${name} 根据批准方案生成。\n` }],
+    checks: [{ criterion: "生成可读取的交付文件", status: "passed", evidence: "本次响应包含 deliverable.md 的完整文本内容" }],
+    openIssues: ["未运行外部命令，因此运行环境仍待会长独立验证"]
+  });
+} else if (prompt.includes("你是快速协作议长")) {
+  output = JSON.stringify({
+    summary: "议长已综合全部一次建议并完成快速分工。",
+    proposal: {
+      title: "快速最小交付方案",
+      summary: "先生成最小成果，再由会长验收并决定是否扩大。",
+      steps: ["生成最小成果", "核对成功标准"],
+      facts: ["会长要求形成可交付成果（来源：会长任务原文）"],
+      assumptions: ["最小成果足以验证核心方向"],
+      unknowns: ["真实运行环境尚未独立验证"],
+      verificationSteps: ["由会长打开成果并逐项核对成功标准"],
+      failureConditions: ["成果不可读取或关键标准不满足时退回修订"]
+    },
+    staffing: { mode: rosterIds.length > 1 ? "collaboration" : "single", executorIds: rosterIds.slice(0, Math.max(1, Math.min(2, rosterIds.length))), reason: "由首位成员整合，第二位成员提供专项草案" }
+  });
+} else if (prompt.includes("这是快速协作模式")) {
+  output = `${name}建议先生成最小可验收成果，我愿负责与自身配置方向一致的部分；未实际验证的运行结果必须保留为未知项。`;
 } else if (prompt.includes("这是第") && prompt.includes("独立陈述阶段")) {
   output = `${name}的独立观点：先明确成功标准，再用可回退的小步验证保证稳定性。`;
 } else if (prompt.includes("决定是否报名进入异议发言队列")) {

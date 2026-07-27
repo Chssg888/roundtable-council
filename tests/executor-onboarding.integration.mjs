@@ -21,6 +21,7 @@ await writeFile(path.join(broadAgentDir, "expanded-scan.toml"), [
 const quote = (value) => `"${String(value).replaceAll('"', '""')}"`;
 await copyFile(path.join(root, "tests", "fake-codex.mjs"), path.join(binDir, "fake-codex.mjs"));
 await copyFile(path.join(root, "tests", "fake-claude.mjs"), path.join(binDir, "fake-claude.mjs"));
+await copyFile(path.join(root, "tests", "fake-roundtable-response.mjs"), path.join(binDir, "fake-roundtable-response.mjs"));
 await writeFile(path.join(binDir, "codex.cmd"), `@echo off\r\n${quote(node)} "%~dp0fake-codex.mjs" %*\r\n`, "ascii");
 await writeFile(path.join(binDir, "claude.cmd"), `@echo off\r\n${quote(node)} "%~dp0fake-claude.mjs" %*\r\n`, "ascii");
 
@@ -140,7 +141,7 @@ try {
     method: "POST",
     body: JSON.stringify({ scanToken: claude.scanToken, adapter: "claude-code", confirmed: true })
   }));
-  assert.equal(response.status, 200);
+  assert.equal(response.status, 200, JSON.stringify(payload));
   assert.equal(payload.executors.claudeCode.registered, true);
   assert.equal(payload.executors.claudeCode.available, false);
 
