@@ -43,7 +43,8 @@ const scanLimits = {
   tokenLifetimeMs: 15 * 60 * 1000
 };
 const skippedScanDirectories = new Set([
-  ".git", ".svn", "node_modules", "dist", "build", ".next", "coverage", "target", "vendor", "__pycache__"
+  ".git", ".svn", "node_modules", "dist", "build", ".next", "coverage", "target", "vendor", "__pycache__",
+  "test", "tests", "tmp", ".tmp", "temp"
 ]);
 const deepExecutorScanLimits = {
   maxDirectories: Number(process.env.DEEP_SCAN_MAX_DIRECTORIES || 40_000),
@@ -394,6 +395,7 @@ function createScanContext(state) {
     roots: [],
     rootKeys: new Set(),
     candidateKeys: new Set(),
+    candidateChecksums: new Set(),
     scannedAgentRoots: new Set(),
     traversedDirectories: new Set(),
     directoriesVisited: 0,
@@ -439,6 +441,8 @@ async function addCandidate(context, candidate) {
     if (Buffer.byteLength(content, "utf8") > scanLimits.maxConfigBytes) throw new Error("配置文件超过 500KB");
     const parsed = parseAgentConfig(candidate.sourceType, candidate.fileName, content);
     const checksum = crypto.createHash("sha256").update(content).digest("hex");
+    if (context.candidateChecksums.has(checksum)) return false;
+    context.candidateChecksums.add(checksum);
     const scanToken = crypto.randomUUID();
     scanTokens.set(scanToken, {
       sourceType: candidate.sourceType,

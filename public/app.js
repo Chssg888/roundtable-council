@@ -328,18 +328,29 @@ function renderScanResults() {
       const executor = executorCandidateForSource(agent.sourceType);
       const status = executorStatusForSource(agent.sourceType);
       const needsImport = !agent.alreadyImported;
-      const actionLabel = agent.error ? "无效" : needsImport ? "添加到名册" : "已添加";
+      const actionLabel = agent.error ? "无法添加" : needsImport ? "添加" : "已在名册";
+      const connectionState = status?.available
+        ? { className: "connected", label: "程序已验证，可参会" }
+        : status?.registered
+          ? { className: "pending", label: "程序已登记，仍需验证" }
+          : executor
+            ? { className: "pending", label: "发现程序线索，仍需确认" }
+            : { className: "neutral", label: "可先加入，稍后连接程序" };
       return `
       <div class="scan-result ${agent.error ? "invalid" : ""}">
         <div class="scan-result-copy">
           <div class="scan-result-title">
+            <strong>${escapeHtml(agent.name || agent.fileName)}</strong>
             <span class="source-chip source-${escapeHtml(agent.sourceType)}">${escapeHtml(agent.sourceLabel || agent.sourceType)}</span>
             ${agent.discoveryKind === "runtime-profile" ? '<span class="profile-chip">主配置</span>' : ""}
-            <strong>${escapeHtml(agent.name || agent.fileName)}</strong>
           </div>
-          <small title="${escapeHtml(agent.localPath || "")}">${escapeHtml(agent.error || agent.description || agent.localPath)}</small>
-          ${agent.localPath ? `<code title="${escapeHtml(agent.localPath)}">${escapeHtml(agent.localPath)}</code>` : ""}
-          <div class="agent-executor-match ${status?.available ? "connected" : executor ? "found" : "missing"}">${status?.available ? "✓ 对应执行器已通过真实收发验证" : status?.registered ? "已登记程序，但尚未通过真实收发验证" : executor ? `发现 ${escapeHtml(executor.label)} 程序；添加员工不会自动登记或授权` : "未发现对应执行器；这不影响先把配置加入名册"}</div>
+          <small>${escapeHtml(agent.error || agent.description || "发现一份可加入名册的员工配置")}</small>
+          <div class="scan-result-state ${connectionState.className}">${escapeHtml(connectionState.label)}</div>
+          <details class="scan-result-details">
+            <summary>查看来源与连接依据</summary>
+            ${agent.localPath ? `<code title="${escapeHtml(agent.localPath)}">${escapeHtml(agent.localPath)}</code>` : ""}
+            <div class="agent-executor-match ${status?.available ? "connected" : executor ? "found" : "missing"}">${status?.available ? "对应执行器已通过真实收发验证" : status?.registered ? "只登记了程序位置，尚未通过真实收发验证" : executor ? `发现 ${escapeHtml(executor.label)} 程序线索；添加员工不会自动登记或授权` : "没有发现对应执行器；这不影响先把配置加入名册"}</div>
+          </details>
         </div>
         <button type="button" data-import-scan-index="${index}" ${agent.error || !needsImport || !agent.scanToken ? "disabled" : ""}>
           ${actionLabel}
@@ -347,7 +358,7 @@ function renderScanResults() {
       </div>
     `;
     }).join("")
-    : `<div class="scan-empty"><strong>没有发现可导入的 Agent</strong><span>已检查标准个人目录和项目工作区。若配置放在其他盘符或文件夹，请在上方填写补充扫描目录；也可以继续使用下方文件上传。</span></div>`;
+    : `<div class="scan-empty"><strong>暂时没有找到员工配置</strong><span>这不代表电脑里一定没有。你可以补充文件夹后重试，或者直接从文件导入。</span></div>`;
   const rootMarkup = reportRoots.map((root) => `
     <div class="scan-root-row">
       <span class="root-status ${escapeHtml(root.status)}">${root.status === "scanned" ? "已扫描" : root.status === "partial" ? "部分扫描" : root.status === "blocked" ? "已跳过" : "不存在"}</span>
@@ -357,17 +368,23 @@ function renderScanResults() {
   `).join("");
   container.className = "scan-results visible";
   container.innerHTML = `
-    <div class="scan-summary">
-      <span>发现 <b>${validResults.length}</b> 个员工配置</span>
-      <span>检查 ${Number(summary.directoriesVisited || 0)} 个目录</span>
-      <span>${Number(summary.durationMs || 0)}ms</span>
-      ${summary.truncated ? '<span class="warning">达到扫描上限</span>' : ""}
+    <div class="scan-result-summary ${validResults.length ? "found" : "empty"}">
+      <div><strong>${validResults.length ? `找到 ${validResults.length} 个员工配置` : "没有找到可直接添加的配置"}</strong><small>${validResults.length ? "确认名称后逐个加入名册" : "可以补充文件夹或改用文件导入"}</small></div>
+      ${summary.truncated ? '<span class="warning">扫描未覆盖全部位置</span>' : ""}
     </div>
-    <div class="unified-executor-summary"><strong>真实执行器</strong>${executorSummary}</div>
     <div class="scan-result-list">${resultMarkup}</div>
-    <details class="scan-report">
-      <summary>查看扫描范围与诊断（${reportRoots.length} 项）</summary>
-      <div class="scan-root-list">${rootMarkup}</div>
+    <details class="scan-technical-details">
+      <summary>高级：查看扫描范围与程序线索</summary>
+      <div class="scan-summary">
+        <span>检查 ${Number(summary.directoriesVisited || 0)} 个目录</span>
+        <span>用时 ${Number(summary.durationMs || 0)}ms</span>
+        ${summary.truncated ? '<span class="warning">达到扫描上限</span>' : ""}
+      </div>
+      <div class="unified-executor-summary"><strong>程序线索</strong>${executorSummary}</div>
+      <details class="scan-report">
+        <summary>查看具体扫描位置（${reportRoots.length} 项）</summary>
+        <div class="scan-root-list">${rootMarkup}</div>
+      </details>
     </details>
   `;
 }
@@ -1859,7 +1876,7 @@ document.querySelector("#scan-codex-button").addEventListener("click", async () 
   const roots = parseScanRoots(rootInput.value);
   localStorage.setItem("agent-roundtable-scan-roots", JSON.stringify(roots));
   button.disabled = true;
-  button.querySelector("b").textContent = "扫描中";
+  button.querySelector("b").textContent = "查找中";
   try {
     const [result, executorResult] = await Promise.all([
       api("/api/agents/scan", { method: "POST", body: JSON.stringify({ roots }) }),
@@ -1875,7 +1892,7 @@ document.querySelector("#scan-codex-button").addEventListener("click", async () 
     showToast(error.message);
   } finally {
     button.disabled = false;
-    button.querySelector("b").textContent = "开始扫描";
+    button.querySelector("b").textContent = "开始查找";
   }
 });
 
@@ -1886,7 +1903,7 @@ document.querySelector("#scan-results").addEventListener("click", async (event) 
   if (!candidate) return;
   const shouldImport = !candidate.alreadyImported;
   if (!shouldImport) return;
-  if (!window.confirm(`确认把配置“${candidate.name || candidate.fileName}”添加到员工名册吗？\n\n这只会保存一份配置快照，不会登记、启动或授权任何执行器。`)) return;
+  if (!window.confirm(`把“${candidate.name || candidate.fileName}”添加到员工名册吗？\n\n只会保存配置快照，不会启动程序或授予权限。`)) return;
   target.disabled = true;
   target.textContent = "添加中";
   const previousIds = new Set(app.state.agents.map((agent) => agent.id));
@@ -1906,24 +1923,87 @@ document.querySelector("#scan-results").addEventListener("click", async (event) 
   }
 });
 
+const agentSourceLabels = {
+  generic: "通用配置（类型未确定）",
+  codex: "Codex Agent",
+  "claude-code": "Claude Code Agent",
+  openclaw: "OpenClaw Agent",
+  hermes: "Hermes Agent"
+};
+
+function detectAgentSource(fileName, content) {
+  const extension = String(fileName || "").split(".").pop()?.toLowerCase();
+  const clue = `${fileName || ""}\n${String(content || "").slice(0, 12_000)}`.toLowerCase();
+  if (extension === "toml") return { sourceType: "codex", evidence: "根据 .toml 文件格式识别" };
+  if (/openclaw|open_claw/.test(clue)) return { sourceType: "openclaw", evidence: "配置内容中发现 OpenClaw 标识" };
+  if (/hermes[\s_-]*(agent)?/.test(clue)) return { sourceType: "hermes", evidence: "配置内容中发现 Hermes 标识" };
+  if (/claude[\s_-]*code/.test(clue)) return { sourceType: "claude-code", evidence: "配置内容中发现 Claude Code 标识" };
+  return { sourceType: "generic", evidence: "未发现足以确认具体类型的标识" };
+}
+
+function updateManualAgentImportState(note = "") {
+  const content = document.querySelector("#agent-config-content").value.trim();
+  const fileName = document.querySelector("#agent-file-name-input").value.trim();
+  const sourceType = document.querySelector("#agent-source-type").value || "generic";
+  const status = document.querySelector("#agent-file-status");
+  const submit = document.querySelector("#agent-import-submit");
+  const ready = Boolean(content);
+  submit.disabled = !ready;
+  submit.textContent = ready ? "添加到员工名册" : "请先选择文件";
+  status.className = `manual-file-status ${ready ? sourceType === "generic" ? "needs-review" : "ready" : ""}`;
+  status.textContent = ready
+    ? `${fileName || "粘贴的配置"} · ${agentSourceLabels[sourceType] || sourceType}${note ? ` · ${note}` : ""}`
+    : "尚未选择文件";
+}
+
+function resetManualAgentImport(formElement) {
+  formElement.reset();
+  document.querySelector("#agent-source-type").value = "generic";
+  document.querySelector("#agent-file-name-input").value = "";
+  document.querySelector("#agent-file-name").textContent = "选择后会自动识别类型，不需要提前判断";
+  updateManualAgentImportState();
+}
+
 document.querySelector("#agent-config-file").addEventListener("change", async (event) => {
   const file = event.target.files?.[0];
-  if (!file) return;
+  if (!file) {
+    document.querySelector("#agent-file-name-input").value = "";
+    document.querySelector("#agent-config-content").value = "";
+    document.querySelector("#agent-file-name").textContent = "选择后会自动识别类型，不需要提前判断";
+    updateManualAgentImportState();
+    return;
+  }
   if (file.size > 500_000) {
     showToast("Agent 配置不能超过 500KB");
     event.target.value = "";
+    document.querySelector("#agent-file-name-input").value = "";
+    document.querySelector("#agent-config-content").value = "";
+    updateManualAgentImportState();
     return;
   }
   const content = await file.text();
   document.querySelector("#agent-config-content").value = content;
   document.querySelector("#agent-file-name-input").value = file.name;
-  document.querySelector("#agent-file-name").textContent = `${file.name} · ${Math.max(1, Math.round(file.size / 1024))}KB`;
+  document.querySelector("#agent-file-name").textContent = `${file.name} · ${Math.max(1, Math.round(file.size / 1024))}KB · 已读取`;
   const sourceSelect = document.querySelector("#agent-source-type");
-  const extension = file.name.split(".").pop()?.toLowerCase();
-  if (extension === "toml") sourceSelect.value = "codex";
-  else if (extension === "json") sourceSelect.value = "openclaw";
-  else if (extension === "yaml" || extension === "yml") sourceSelect.value = "hermes";
-  else if (extension === "md") sourceSelect.value = "claude-code";
+  const detected = detectAgentSource(file.name, content);
+  sourceSelect.value = detected.sourceType;
+  updateManualAgentImportState(detected.evidence);
+});
+
+document.querySelector("#agent-source-type").addEventListener("change", (event) => {
+  updateManualAgentImportState(`由你手动选择为 ${agentSourceLabels[event.target.value] || event.target.value}`);
+});
+
+document.querySelector("#agent-config-content").addEventListener("input", (event) => {
+  const fileName = document.querySelector("#agent-file-name-input").value;
+  if (!fileName) {
+    const detected = detectAgentSource("agent.md", event.target.value);
+    document.querySelector("#agent-source-type").value = detected.sourceType;
+    updateManualAgentImportState(detected.evidence);
+    return;
+  }
+  updateManualAgentImportState();
 });
 
 document.querySelector("#new-task-form").addEventListener("submit", async (event) => {
@@ -1958,17 +2038,21 @@ document.querySelector("#agent-form").addEventListener("submit", async (event) =
   const formElement = event.currentTarget;
   const form = new FormData(formElement);
   const payload = Object.fromEntries(form.entries());
+  const submit = document.querySelector("#agent-import-submit");
+  if (!String(payload.content || "").trim()) return;
+  submit.disabled = true;
+  submit.textContent = "正在添加";
   try {
     const previousIds = new Set(app.state.agents.map((agent) => agent.id));
     const nextState = await api("/api/agents/import", { method: "POST", body: JSON.stringify(payload) });
     const created = adoptImportedAgent(previousIds, nextState);
     elements.agentDialog.close();
-    formElement.reset();
-    document.querySelector("#agent-file-name").textContent = "支持 TOML、Markdown、JSON、YAML";
+    resetManualAgentImport(formElement);
     showToast(`${created?.name || "员工"}已添加到名册；执行器仍需单独登记和验证`);
     render();
   } catch (error) {
     showToast(error.message);
+    updateManualAgentImportState();
   }
 });
 

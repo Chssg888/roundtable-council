@@ -2927,7 +2927,7 @@ body.briefing-mode .context-panel {
 }
 
 .compact-modal {
-  width: min(560px, calc(100vw - 30px));
+  width: min(620px, calc(100vw - 30px));
   max-height: min(860px, calc(100vh - 28px));
   overflow-y: auto;
 }
@@ -2954,6 +2954,14 @@ body.briefing-mode .context-panel {
   margin: 6px 0 0;
   font-family: Georgia, "Noto Serif SC", serif;
   font-size: 21px;
+}
+
+.modal-subtitle {
+  max-width: 430px;
+  margin: 8px 0 0;
+  color: #737e78;
+  font-size: 9px;
+  line-height: 1.6;
 }
 
 .modal-close {
@@ -3064,6 +3072,23 @@ body.briefing-mode .context-panel {
   line-height: 1.6;
 }
 
+.import-choice-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  color: #607069;
+  background: #edf5f1;
+  font-size: 8px;
+  line-height: 1.5;
+}
+
+.import-choice-note strong {
+  flex: 0 0 auto;
+  color: #2b6f5b;
+}
+
 .import-board {
   display: grid;
   gap: 11px;
@@ -3113,6 +3138,18 @@ body.briefing-mode .context-panel {
 .import-board-head strong {
   color: #25322e;
   font-size: 11px;
+}
+
+.recommended-badge {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  color: #fff;
+  background: #367b65;
+  font-size: 6px;
+  letter-spacing: 0.06em;
+  vertical-align: 1px;
 }
 
 .import-board-head small {
@@ -3171,6 +3208,27 @@ body.briefing-mode .context-panel {
   font-size: 9px;
 }
 
+.scan-safety-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #718079;
+  font-size: 7px;
+  line-height: 1.5;
+}
+
+.scan-safety-line span {
+  display: grid;
+  width: 15px;
+  height: 15px;
+  place-items: center;
+  border-radius: 50%;
+  color: #2d775f;
+  background: #e3f1ea;
+  font-size: 8px;
+  font-weight: 900;
+}
+
 .scan-path-label small {
   color: #929a96;
   font-size: 7px;
@@ -3179,24 +3237,58 @@ body.briefing-mode .context-panel {
 }
 
 .scan-folder-options,
-.paste-config-option {
+.paste-config-option,
+.manual-type-option,
+.scan-technical-details,
+.scan-result-details {
   color: #67716c;
   font-size: 8px;
 }
 
 .scan-folder-options summary,
-.paste-config-option summary {
+.paste-config-option summary,
+.manual-type-option summary,
+.scan-technical-details > summary,
+.scan-result-details summary {
   cursor: pointer;
   font-weight: 700;
 }
 
 .scan-folder-options[open] summary,
-.paste-config-option[open] summary {
+.paste-config-option[open] summary,
+.manual-type-option[open] summary,
+.scan-technical-details[open] > summary,
+.scan-result-details[open] summary {
   margin-bottom: 8px;
 }
 
-.paste-config-option label {
+.paste-config-option label,
+.manual-type-option label {
   margin-top: 3px;
+}
+
+.manual-file-status {
+  padding: 8px 10px;
+  border: 1px dashed #d9ded9;
+  border-radius: 8px;
+  color: #89928d;
+  background: #f7f8f6;
+  font-size: 8px;
+  line-height: 1.5;
+}
+
+.manual-file-status.ready {
+  border-style: solid;
+  border-color: #bcd8cb;
+  color: #286f5b;
+  background: #edf7f2;
+}
+
+.manual-file-status.needs-review {
+  border-style: solid;
+  border-color: #e4d4b5;
+  color: #8a672d;
+  background: #fff9ed;
 }
 
 .scan-results {
@@ -3218,6 +3310,45 @@ body.briefing-mode .context-panel {
   color: #67716c;
   background: #edf3f0;
   font-size: 8px;
+}
+
+.scan-result-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 11px;
+  border: 1px solid #c7ddd2;
+  border-radius: 9px;
+  color: #2d6f5c;
+  background: #eff8f4;
+}
+
+.scan-result-summary.empty {
+  border-color: #dddcd3;
+  color: #6f7773;
+  background: #f6f6f3;
+}
+
+.scan-result-summary strong,
+.scan-result-summary small {
+  display: block;
+}
+
+.scan-result-summary strong {
+  font-size: 10px;
+}
+
+.scan-result-summary small {
+  margin-top: 3px;
+  color: #7b8882;
+  font-size: 7px;
+}
+
+.scan-result-summary .warning {
+  flex: 0 0 auto;
+  color: #9b6724;
+  font-size: 7px;
 }
 
 .scan-summary span {
@@ -3288,6 +3419,22 @@ body.briefing-mode .context-panel {
   padding-right: 2px;
 }
 
+.scan-technical-details {
+  padding: 8px 10px;
+  border: 1px solid #e1e5e1;
+  border-radius: 8px;
+  background: #fafbf9;
+}
+
+.scan-technical-details > summary {
+  color: #707b75;
+}
+
+.scan-technical-details .scan-summary,
+.scan-technical-details .unified-executor-summary {
+  margin-top: 7px;
+}
+
 .scan-result {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -3345,6 +3492,37 @@ body.briefing-mode .context-panel {
 
 .agent-executor-match {
   margin-top: 5px;
+  font-size: 7px;
+}
+
+.scan-result-state {
+  width: fit-content;
+  margin-top: 6px;
+  padding: 3px 7px;
+  border-radius: 999px;
+  color: #69736e;
+  background: #eef0ee;
+  font-size: 7px;
+  font-weight: 700;
+}
+
+.scan-result-state.connected {
+  color: #28715b;
+  background: #e3f2ea;
+}
+
+.scan-result-state.pending {
+  color: #8d662f;
+  background: #f8efdf;
+}
+
+.scan-result-details {
+  margin-top: 6px;
+}
+
+.scan-result-details summary {
+  width: fit-content;
+  color: #77827c;
   font-size: 7px;
 }
 
@@ -3531,7 +3709,7 @@ body.briefing-mode .context-panel {
 
 .file-drop {
   display: grid !important;
-  min-height: 64px;
+  min-height: 82px;
   place-items: center;
   padding: 10px;
   border: 1px dashed #cdd3ce;
@@ -3552,7 +3730,7 @@ body.briefing-mode .context-panel {
 
 .file-drop span {
   color: #426b5d;
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 800;
 }
 
@@ -3577,6 +3755,14 @@ body.briefing-mode .context-panel {
   border: 1px solid #2d7461;
   color: #fff;
   background: #2d7461;
+}
+
+.primary-button:disabled {
+  cursor: not-allowed;
+  border-color: #d9ddd9;
+  color: #8e9792;
+  background: #ecefeb;
+  box-shadow: none;
 }
 
 .toast {

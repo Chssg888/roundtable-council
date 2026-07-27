@@ -187,24 +187,28 @@
       <form method="dialog" id="agent-form">
         <div class="modal-head">
           <div>
-            <span class="eyebrow">Add your own employee</span>
-            <h2>添加你的员工配置</h2>
+            <span class="eyebrow">员工名册</span>
+            <h2>添加你的专属员工</h2>
+            <p class="modal-subtitle">选择一种方式即可。这里只加入员工配置，不会自动启动程序或授予权限。</p>
           </div>
           <button class="modal-close" type="button" data-close-dialog aria-label="关闭">×</button>
         </div>
 
+        <div class="import-choice-note"><strong>不确定配置在哪里？</strong><span>直接使用自动查找，这是最适合新用户的方式。</span></div>
+
         <section class="import-board auto-import-board">
           <div class="import-board-head">
-            <span>01</span>
-            <div><strong>一次深度扫描</strong><small>分别报告员工配置与本机 Agent 线索</small></div>
+            <span>1</span>
+            <div><strong>自动查找 <b class="recommended-badge">推荐</b></strong><small>不知道文件放在哪里时，使用这个方式</small></div>
           </div>
           <button class="scan-agent-button" type="button" id="scan-codex-button">
             <span class="scan-icon">⌕</span>
-            <span><strong>深度扫描这台电脑</strong><small>14 类 Agent · 配置目录 · 程序 · 快捷方式 · 各磁盘</small></span>
-            <b>开始扫描</b>
+            <span><strong>自动查找这台电脑</strong><small>查找已调教的员工配置，并核对相关程序线索</small></span>
+            <b>开始查找</b>
           </button>
+          <div class="scan-safety-line"><span>✓</span>只读取配置线索，不会启动、登录或授权任何 Agent</div>
           <details class="scan-folder-options">
-            <summary>Agent 在其他目录？指定文件夹</summary>
+            <summary>高级：补充查找文件夹</summary>
             <label class="scan-path-label">
               <input id="agent-scan-roots" type="text" autocomplete="off" placeholder="例如：D:\\AI项目；E:\\agents" />
               <small>多个目录用分号隔开。</small>
@@ -215,36 +219,40 @@
 
         <section class="import-board manual-import-board">
           <div class="import-board-head">
-            <span>02</span>
-            <div><strong>手动添加</strong><small>自动扫描没有找到时再使用</small></div>
+            <span>2</span>
+            <div><strong>从文件导入</strong><small>你已经知道配置文件在哪里时使用</small></div>
           </div>
-          <label>
-            Agent 来源
-            <select name="sourceType" id="agent-source-type">
-              <option value="codex">Codex Agent（.toml）</option>
-              <option value="claude-code">Claude Code Agent（.md）</option>
-              <option value="openclaw">OpenClaw Agent（.json/.md）</option>
-              <option value="hermes">Hermes Agent（.yaml/.md）</option>
-              <option value="generic">通用 Agent 配置</option>
-            </select>
-          </label>
           <label class="file-drop" for="agent-config-file">
             <input id="agent-config-file" type="file" accept=".toml,.md,.json,.yaml,.yml,.txt" />
-            <span>选择 Agent 配置文件</span>
-            <small id="agent-file-name">支持 TOML、Markdown、JSON、YAML</small>
+            <span>选择员工配置文件</span>
+            <small id="agent-file-name">选择后会自动识别类型，不需要提前判断</small>
           </label>
           <input type="hidden" name="fileName" id="agent-file-name-input" />
-          <details class="paste-config-option">
-            <summary>没有文件？直接粘贴配置</summary>
+          <div class="manual-file-status" id="agent-file-status" aria-live="polite">尚未选择文件</div>
+          <details class="manual-type-option">
+            <summary>高级：自动识别不正确？手动选择类型</summary>
             <label>
-              配置内容
-              <textarea name="content" id="agent-config-content" rows="6" placeholder="粘贴现有 Agent 配置。"></textarea>
+              员工配置类型
+              <select name="sourceType" id="agent-source-type">
+                <option value="generic">通用配置 / 暂不确定</option>
+                <option value="codex">Codex Agent</option>
+                <option value="claude-code">Claude Code Agent</option>
+                <option value="openclaw">OpenClaw Agent</option>
+                <option value="hermes">Hermes Agent</option>
+              </select>
             </label>
           </details>
-          <div class="modal-note">配置快照只保存在这台电脑上。请不要上传含有明文 API Key 的文件。</div>
+          <details class="paste-config-option">
+            <summary>高级：没有文件，直接粘贴配置</summary>
+            <label>
+              配置内容
+              <textarea name="content" id="agent-config-content" rows="6" placeholder="粘贴你已有的 Agent 配置内容"></textarea>
+            </label>
+          </details>
+          <div class="modal-note">配置快照只保存在这台电脑上。为了安全，请先删除文件里的明文 API Key 或密码。</div>
           <div class="modal-actions">
             <button class="secondary-button" type="button" data-close-dialog>取消</button>
-            <button class="primary-button" value="default" type="submit">添加员工</button>
+            <button class="primary-button" id="agent-import-submit" value="default" type="submit" disabled>请先选择文件</button>
           </div>
         </section>
       </form>

@@ -13,11 +13,13 @@ const broadAgentDir = path.join(runRoot, "agents");
 const statePath = path.join(runRoot, "state.json");
 await mkdir(binDir, { recursive: true });
 await mkdir(broadAgentDir, { recursive: true });
-await writeFile(path.join(broadAgentDir, "expanded-scan.toml"), [
+const expandedAgentConfig = [
   'name = "Expanded Scan Agent"',
   'description = "Found in a generic agents directory"',
   'developer_instructions = "Inspect quality and report risks."'
-].join("\n"), "utf8");
+].join("\n");
+await writeFile(path.join(broadAgentDir, "expanded-scan.toml"), expandedAgentConfig, "utf8");
+await writeFile(path.join(broadAgentDir, "expanded-scan-copy.toml"), expandedAgentConfig, "utf8");
 const quote = (value) => `"${String(value).replaceAll('"', '""')}"`;
 await copyFile(path.join(root, "tests", "fake-codex.mjs"), path.join(binDir, "fake-codex.mjs"));
 await copyFile(path.join(root, "tests", "fake-claude.mjs"), path.join(binDir, "fake-claude.mjs"));
@@ -94,9 +96,9 @@ try {
   assert.equal(status.codex.available, false, "扫描到程序之前不能自动授权");
   assert.equal(status.claudeCode.available, false);
 
-  let broadScan = await request("/api/agents/scan", { method: "POST", body: "{}" });
+  let broadScan = await request("/api/agents/scan", { method: "POST", body: JSON.stringify({ roots: [runRoot] }) });
   assert.equal(broadScan.response.status, 200);
-  assert.ok(broadScan.payload.agents.some((item) => item.name === "Expanded Scan Agent"), "自动扫描应覆盖通用 agents 目录");
+  assert.equal(broadScan.payload.agents.filter((item) => item.name === "Expanded Scan Agent").length, 1, "补充目录应发现通用 agents 配置，并按内容去重");
   assert.equal(broadScan.payload.summary.truncated, false);
 
   let { response, payload } = await request("/api/executors/scan", { method: "POST", body: "{}" });
