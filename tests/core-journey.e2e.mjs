@@ -144,14 +144,16 @@ try {
     body: JSON.stringify({ authorized: true })
   });
   await api(`/api/projects/${projectId}/vote`, { method: "POST", body: "{}" });
-  state = await waitState((value) => value.projects.find((item) => item.id === projectId)?.proposalVote?.status === "passed");
+  state = await waitState((value) => {
+    const current = value.projects.find((item) => item.id === projectId);
+    return current?.proposalVote?.status === "passed"
+      && current?.executionPlan?.status === "submitted-to-chair"
+      && current?.phase === "chair_review";
+  });
   project = state.projects.find((item) => item.id === projectId);
   assert.equal(project.proposalVote.approvalPercent, 100);
   assert.deepEqual(project.proposalVote.verificationSteps, project.candidateProposal.verificationSteps);
 
-  await api(`/api/projects/${projectId}/staffing`, { method: "POST", body: "{}" });
-  state = await waitState((value) => value.projects.find((item) => item.id === projectId)?.executionPlan?.status === "team-approved");
-  await api(`/api/projects/${projectId}/report`, { method: "POST", body: "{}" });
   state = await api(`/api/projects/${projectId}/decision`, {
     method: "POST",
     body: JSON.stringify({ decision: "approve", feedback: "批准该决议；等待后续实施接线。" })

@@ -118,19 +118,23 @@ try {
 
   await api(`/api/projects/${projectId}/meeting-end`, { method: "POST", body: JSON.stringify({ authorized: true }) });
   await api(`/api/projects/${projectId}/vote`, { method: "POST", body: "{}" });
-  state = await waitFor((next) => next.projects.find((item) => item.id === projectId)?.proposalVote?.status === "passed");
+  state = await waitFor((next) => {
+    const current = next.projects.find((item) => item.id === projectId);
+    return current?.proposalVote?.status === "passed"
+      && current?.executionPlan?.status === "submitted-to-chair"
+      && current?.phase === "chair_review";
+  });
   project = state.projects.find((item) => item.id === projectId);
   assert.equal(project.proposalVote.yesVotes, 5);
   assert.equal(project.proposalVote.requiredYes, 5);
   assert.ok(project.proposalVote.votes.every((item) => item.choice === "approve"));
   assert.deepEqual(project.proposalVote.failureConditions, project.candidateProposal.failureConditions);
 
-  await api(`/api/projects/${projectId}/staffing`, { method: "POST", body: "{}" });
-  state = await waitFor((next) => next.projects.find((item) => item.id === projectId)?.executionPlan?.status === "team-approved");
-  project = state.projects.find((item) => item.id === projectId);
   assert.equal(project.executionPlan.mode, "collaboration");
   assert.equal(project.executionPlan.modeVotes.length, 5);
   assert.ok(project.executionPlan.executors.length >= 2);
+  assert.ok(project.executionPlan.submittedAt, "超过八成后应自动组队并上报会长");
+  assert.ok(project.history.some((item) => item.label === "自动上报会长"));
 
   state = await api("/api/projects", {
     method: "POST",

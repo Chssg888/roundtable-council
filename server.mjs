@@ -3103,7 +3103,7 @@ async function runRealMeetingRound(projectId, runId, controller) {
       await writeState(state);
       throw new Error(`${statementFailures.map((item) => item.agent.name).join("、")} 未能完成真实独立发言；本轮已暂停，不会用模拟内容补位`);
     }
-    project.meetingSession.completedAgentIds = statements.map((item) => item.agent.id);
+    project.meetingSession.completedAgentIds = [];
     project.meetingSession.stage = "registration";
     project.meetingSession.activeAgentIds = participants.map((agent) => agent.id);
     project.messages.push(message("system", "独立想法已全部提交。现在由每位成员同时阅读完整观点，并自主决定是否报名提出异议；主持人不筛选报名者。", "system", { meetingRound: round, meetingStage: "registration" }));
@@ -3158,6 +3158,7 @@ async function runRealMeetingRound(projectId, runId, controller) {
     project.meetingSession.rebuttalQueue = rebuttalQueue;
     project.meetingSession.stage = rebuttalQueue.length ? "rebuttal" : "closing";
     project.meetingSession.activeAgentIds = [];
+    project.meetingSession.completedAgentIds = [];
     project.messages.push(message("system", rebuttalQueue.length
       ? `异议报名结束：${rebuttalQueue.length} 名成员报名。系统已按入席顺序排队，所有报名者都将发言。`
       : "异议报名结束：无人报名反驳，主持人将直接归纳候选方案。", "system", { meetingRound: round, meetingStage: "rebuttal" }));
@@ -3185,6 +3186,7 @@ async function runRealMeetingRound(projectId, runId, controller) {
         accumulateMeetingUsage(project.meetingSession, result);
         const rebuttal = { agent, text: result.text.slice(0, 6_000) };
         priorRebuttals.push(rebuttal);
+        project.meetingSession.completedAgentIds = priorRebuttals.map((item) => item.agent.id);
         project.messages.push(message(agent.id, rebuttal.text, "rebuttal", realMessageExtra(result, "rebuttal", {
           meetingRound: round,
           rebuttalIndex: index,
@@ -3207,6 +3209,8 @@ async function runRealMeetingRound(projectId, runId, controller) {
     const chair = state.agents.find((agent) => agent.id === project.meetingChairId) || participants[0];
     project.meetingSession.stage = "closing";
     project.meetingSession.activeAgentIds = [chair.id];
+    project.meetingSession.completedAgentIds = [];
+    project.meetingSession.updatedAt = now();
     await writeState(state);
     const closingPrompt = await buildModeratorPrompt(state, project, chair, statements, registrations, priorRebuttals);
     const closingResult = await runRealAgentTurn({ state, project, agent: chair, prompt: closingPrompt, signal: controller.signal });
@@ -3328,6 +3332,7 @@ async function runRealProposalVote(projectId, voteId, controller) {
     if (failures.length) {
       project.proposalVote.status = "error";
       project.proposalVote.error = `${failures.map((item) => item.agent.name).join("、")} 未能完成真实投票`;
+      project.proposalVote.activeAgentIds = [];
       project.messages.push(message("system", `${project.proposalVote.error}；表决无效，不会用模拟票补足。`, "system"));
       await writeState(state);
       return;
@@ -3352,6 +3357,8 @@ async function runRealProposalVote(projectId, voteId, controller) {
       approvalPercent,
       passed,
       status: passed ? "passed" : "rejected",
+      completedAgentIds: participants.map((agent) => agent.id),
+      activeAgentIds: [],
       votedAt: now(),
       error: ""
     });
@@ -3359,12 +3366,14 @@ async function runRealProposalVote(projectId, voteId, controller) {
     project.messages.push(message("system", `真实表决结果：${yesVotes}/${totalVotes} 票赞成（${approvalPercent}%）。规则要求严格超过 80%，方案${passed ? "通过" : "未通过"}。`, "system"));
     project.history.push({ id: uid("event"), label: "真实方案表决", detail: `${approvalPercent}% 赞成 · ${passed ? "超过八成，通过" : "未超过八成，退回讨论"}`, createdAt: now() });
     await writeState(state);
+    if (passed) await beginRealStaffing(projectId, { automatic: true });
   } catch (error) {
     const state = await ensureState();
     const project = findProject(state, projectId);
     if (project?.proposalVote?.id === voteId) {
       project.proposalVote.status = "error";
       project.proposalVote.error = String(error.message || "真实表决失败").slice(0, 300);
+      project.proposalVote.activeAgentIds = [];
       project.messages.push(message("system", `真实表决暂停：${project.proposalVote.error}`, "system"));
       await writeState(state);
     }
@@ -3438,11 +3447,14 @@ async function runRealStaffing(projectId, planId, controller) {
     if (failures.length) {
       project.executionPlan.status = "error";
       project.executionPlan.error = `${failures.map((item) => item.agent.name).join("、")} 未能完成真实组队建议`;
+      project.executionPlan.activeAgentIds = [];
       project.messages.push(message("system", `${project.executionPlan.error}；不会使用模拟建议。`, "system"));
       await writeState(state);
       return;
     }
     const recommendations = results.map((item) => item.recommendation);
+    project.executionPlan.completedAgentIds = participants.map((agent) => agent.id);
+    project.executionPlan.activeAgentIds = [];
     const collaborationVotes = recommendations.filter((item) => item.choice === "collaboration").length;
     const singleVotes = recommendations.length - collaborationVotes;
     const mode = participants.length === 1 ? "single" : collaborationVotes >= singleVotes ? "collaboration" : "single";
@@ -3476,13 +3488,15 @@ async function runRealStaffing(projectId, planId, controller) {
       executors,
       modeVotes: recommendations,
       approvalPercent: Math.round((winningVotes / recommendations.length) * 100),
-      status: "team-approved",
+      status: "submitted-to-chair",
       createdAt: now(),
       error: ""
     });
-    project.phase = "staffing";
-    project.messages.push(message("system", `真实组队建议已汇总：采用“${project.executionPlan.modeLabel}”，所有实施成员均来自参会成员的真实推荐。执行权限仍锁定。`, "system"));
+    project.phase = "chair_review";
+    project.executionPlan.submittedAt = now();
+    project.messages.push(message("system", `真实组队建议已汇总并自动上报会长：采用“${project.executionPlan.modeLabel}”，所有实施成员均来自参会成员的真实推荐。正式实施权限仍锁定，等待会长决定。`, "system"));
     project.history.push({ id: uid("event"), label: "真实执行组队完成", detail: `${project.executionPlan.modeLabel} · ${executors.length} 名实施成员`, createdAt: now() });
+    project.history.push({ id: uid("event"), label: "自动上报会长", detail: "最优方案、真实表决结果和执行成员已提交 · 实施权限未开启", createdAt: now() });
     await writeState(state);
   } catch (error) {
     const state = await ensureState();
@@ -3490,6 +3504,7 @@ async function runRealStaffing(projectId, planId, controller) {
     if (project?.executionPlan?.id === planId) {
       project.executionPlan.status = "error";
       project.executionPlan.error = String(error.message || "真实组队失败").slice(0, 300);
+      project.executionPlan.activeAgentIds = [];
       project.messages.push(message("system", `真实组队暂停：${project.executionPlan.error}`, "system"));
       await writeState(state);
     }
@@ -3506,6 +3521,33 @@ function launchRealStaffing(projectId, planId, controller) {
     });
   staffingControllers.set(projectId, { planId, controller });
   staffingPromises.set(projectId, promise);
+}
+
+async function beginRealStaffing(projectId, { automatic = false } = {}) {
+  const state = await ensureState();
+  const project = findProject(state, projectId);
+  if (!project || project.collaborationMode === "fast" || !project.proposalVote?.passed) return state;
+  if (project.executionPlan?.status === "running" || project.phase === "chair_review") return state;
+  if (project.phase !== "voting") return state;
+  const participants = projectParticipants(project, state.agents);
+  const planId = uid("execution-plan");
+  project.executionPlan = {
+    id: planId,
+    status: "running",
+    startedAt: now(),
+    executors: [],
+    modeVotes: [],
+    completedAgentIds: [],
+    activeAgentIds: participants.map((agent) => agent.id),
+    automatic
+  };
+  project.messages.push(message("system", automatic
+    ? "方案已严格超过八成，系统自动开启真实执行组队。所有成员正在独立判断实施方式并推荐具体成员；完成后将自动上报会长。"
+    : "会长已开启真实执行组队：所有成员正在独立判断单人执行或多人协作，并推荐具体实施成员。", "system"));
+  await writeState(state);
+  const controller = new AbortController();
+  launchRealStaffing(project.id, planId, controller);
+  return state;
 }
 
 async function buildQuickContributionPrompt(state, project, agent) {
@@ -3580,6 +3622,8 @@ async function runQuickCollaboration(projectId, runId, controller) {
     const chair = state.agents.find((agent) => agent.id === project.meetingChairId) || participants[0];
     project.meetingSession.stage = "closing";
     project.meetingSession.activeAgentIds = [chair.id];
+    project.meetingSession.completedAgentIds = [];
+    project.meetingSession.updatedAt = now();
     await writeState(state);
     const synthesisPrompt = await buildQuickSynthesisPrompt(state, project, chair, rawContributions);
     const synthesisResult = await runRealAgentTurn({ state, project, agent: chair, prompt: synthesisPrompt, signal: controller.signal });
@@ -3799,6 +3843,14 @@ async function runControlledImplementation(projectId, runId, controller) {
 
     const leader = executionMembers[0];
     const collaborators = executionMembers.slice(1);
+    project.implementation.progress = {
+      stage: collaborators.length ? "成员并行生成实施草案" : "实施负责人生成成果",
+      total: executionMembers.length,
+      completedAgentIds: [],
+      activeAgentIds: (collaborators.length ? collaborators : [leader]).map((item) => item.agent.id),
+      updatedAt: now()
+    };
+    await writeState(state);
     const rawContributions = await Promise.all(collaborators.map(async ({ agent, role }) => {
       try {
         const prompt = await buildImplementationPrompt(state, project, agent, role, []);
@@ -3814,6 +3866,17 @@ async function runControlledImplementation(projectId, runId, controller) {
     if (contributionFailures.length) throw new Error(`${contributionFailures.map((item) => item.agent.name).join("、")} 未能完成实施草案`);
     if (controller.signal.aborted) return;
 
+    state = await ensureState();
+    project = findProject(state, projectId);
+    if (!project || project.implementation?.runId !== runId || controller.signal.aborted) return;
+    project.implementation.progress = {
+      stage: "实施负责人整合最终成果",
+      total: executionMembers.length,
+      completedAgentIds: collaborators.map((item) => item.agent.id),
+      activeAgentIds: [leader.agent.id],
+      updatedAt: now()
+    };
+    await writeState(state);
     const leaderPrompt = await buildImplementationPrompt(state, project, leader.agent, leader.role, rawContributions);
     const leaderResult = await runRealAgentTurn({ state, project, agent: leader.agent, prompt: leaderPrompt, signal: controller.signal, freshThread: true });
     const finalPayload = normalizeImplementationResponse(extractJsonObject(leaderResult.text));
@@ -3839,6 +3902,13 @@ async function runControlledImplementation(projectId, runId, controller) {
         evidenceSource: "real-executor-response"
       })),
       usage: implementationUsage(allResults),
+      progress: {
+        stage: "成果生成完成，等待会长验收",
+        total: executionMembers.length,
+        completedAgentIds: executionMembers.map((item) => item.agent.id),
+        activeAgentIds: [],
+        updatedAt: now()
+      },
       completedAt: now(),
       error: ""
     });
@@ -3852,6 +3922,12 @@ async function runControlledImplementation(projectId, runId, controller) {
       project.implementation.status = controller.signal.aborted ? "cancelled" : "error";
       project.implementation.error = String(error.message || "受控实施失败").slice(0, 500);
       project.implementation.updatedAt = now();
+      project.implementation.progress = {
+        ...(project.implementation.progress || {}),
+        stage: controller.signal.aborted ? "会长已停止实施" : "实施暂停",
+        activeAgentIds: [],
+        updatedAt: now()
+      };
       project.messages.push(message("system", `${controller.signal.aborted ? "会长已停止实施" : "受控实施暂停"}：${project.implementation.error}`, "system"));
       await writeState(state);
     }
@@ -4511,7 +4587,9 @@ async function handleApi(req, res, url) {
       passed: false,
       votes: [],
       status: "running",
-      startedAt: now()
+      startedAt: now(),
+      completedAgentIds: [],
+      activeAgentIds: participants.map((agent) => agent.id)
     };
     project.messages.push(message("system", `会长发起全员真实表决。${participants.length} 名成员正在独立投票，赞成票必须严格超过 80%。`, "system"));
     await writeState(state);
@@ -4522,19 +4600,15 @@ async function handleApi(req, res, url) {
 
   if (action === "staffing") {
     if (project.collaborationMode === "fast") return sendJson(res, 409, { error: "快速协作已由议长同时完成分工" });
+    if (project.executionPlan?.status === "running" || project.phase === "chair_review") return sendJson(res, 200, state);
     if (project.phase !== "voting" || !project.proposalVote?.passed) return sendJson(res, 409, { error: "方案必须获得超过八成赞成票后才能安排实施" });
-    if (project.executionPlan?.status === "running") return sendJson(res, 409, { error: "成员正在推荐实施方式与具体成员" });
-    const planId = uid("execution-plan");
-    project.executionPlan = { id: planId, status: "running", startedAt: now(), executors: [], modeVotes: [] };
-    project.messages.push(message("system", "会长已开启真实执行组队：所有成员正在独立判断单人执行或多人协作，并推荐具体实施成员。", "system"));
-    await writeState(state);
-    const controller = new AbortController();
-    launchRealStaffing(project.id, planId, controller);
-    return sendJson(res, 202, state);
+    const nextState = await beginRealStaffing(project.id);
+    return sendJson(res, 202, nextState);
   }
 
   if (action === "report") {
     if (project.collaborationMode === "fast") return sendJson(res, 409, { error: "快速协作方案已经直接上报会长" });
+    if (project.phase === "chair_review" && ["team-approved", "submitted-to-chair"].includes(project.executionPlan?.status)) return sendJson(res, 200, state);
     if (project.phase !== "staffing" || project.executionPlan?.status !== "team-approved") return sendJson(res, 409, { error: "请先完成真实执行组队" });
     project.phase = "chair_review";
     project.executionPlan.status = "submitted-to-chair";
@@ -4616,7 +4690,14 @@ async function handleApi(req, res, url) {
       artifacts: [],
       checks: [],
       openIssues: [],
-      memberReports: []
+      memberReports: [],
+      progress: {
+        stage: "准备真实实施",
+        total: project.executionPlan.executors?.length || 0,
+        completedAgentIds: [],
+        activeAgentIds: [],
+        updatedAt: now()
+      }
     });
     project.messages.push(message("system", "会长已单独确认开始受控实施。实施成员只能返回文本成果 JSON；平台只写入当前任务的 deliverables 目录。", "system"));
     project.history.push({ id: uid("event"), label: "会长启动受控实施", detail: `${project.executionPlan.executors?.length || 0} 名批准成员 · 独立任务成果目录`, createdAt: now() });

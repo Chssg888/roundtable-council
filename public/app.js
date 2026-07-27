@@ -17,6 +17,8 @@ const app = {
   manualExecutorCandidate: null,
   executorTypeOverrides: {},
   manualExecutorBusy: false,
+  activeArtifactPreview: null,
+  artifactPreviewBusy: false,
   pollTimer: null
 };
 
@@ -37,7 +39,9 @@ const elements = {
   messageForm: document.querySelector("#message-form"),
   messageInput: document.querySelector("#message-input"),
   roomTabs: document.querySelector(".room-tabs"),
+  mobileNav: document.querySelector("#mobile-nav"),
   newTaskDialog: document.querySelector("#new-task-dialog"),
+  taskFlowNote: document.querySelector("#task-flow-note"),
   agentDialog: document.querySelector("#agent-dialog"),
   toast: document.querySelector("#toast")
 };
@@ -196,6 +200,28 @@ function formatDateTime(value) {
     minute: "2-digit",
     hour12: false
   });
+}
+
+function formatElapsed(startedAt, completedAt = null) {
+  if (!startedAt) return "刚刚开始";
+  const milliseconds = Math.max(0, new Date(completedAt || Date.now()).getTime() - new Date(startedAt).getTime());
+  const seconds = Math.floor(milliseconds / 1000);
+  if (seconds < 60) return `${seconds} 秒`;
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes} 分 ${seconds % 60} 秒`;
+}
+
+function workProgressHtml({ completed = 0, total = 0, stage = "处理中", activeNames = "", startedAt = null }) {
+  const safeTotal = Math.max(0, Number(total) || 0);
+  const safeCompleted = Math.min(safeTotal, Math.max(0, Number(completed) || 0));
+  const percent = safeTotal ? Math.round((safeCompleted / safeTotal) * 100) : 0;
+  return `
+    <div class="work-progress" aria-label="真实执行进度">
+      <div class="work-progress-copy"><strong>${escapeHtml(stage)}</strong><span>${safeCompleted} / ${safeTotal} 名成员完成 · 已用 ${formatElapsed(startedAt)}</span></div>
+      <div class="work-progress-bar"><i style="width:${percent}%"></i></div>
+      ${activeNames ? `<small>当前：${escapeHtml(activeNames)}</small>` : ""}
+    </div>
+  `;
 }
 
 async function api(path, options = {}) {
@@ -624,11 +650,22 @@ function discussionActions(project) {
     const usage = session.usage || {};
     const usageLine = `<div class="meeting-usage">已调用 ${usage.invocations || 0} 次 · 输入 ${usage.inputTokens || 0} · 输出 ${usage.outputTokens || 0}${usage.totalCostUsd ? ` · $${Number(usage.totalCostUsd).toFixed(4)}` : ""}</div>`;
     if (session.status === "running") {
+      const stageTotal = session.stage === "rebuttal"
+        ? session.rebuttalQueue?.length || 0
+        : session.stage === "closing" ? 1 : project.participants?.length || 0;
+      const progress = workProgressHtml({
+        completed: session.completedAgentIds?.length || 0,
+        total: stageTotal,
+        stage: meetingStageLabels[session.stage] || "真实会议进行中",
+        activeNames,
+        startedAt: session.startedAt
+      });
       return `
         <div class="meeting-control-card running">
           <div><span class="live-dot"></span><strong>${escapeHtml(meetingStageLabels[session.stage] || "真实会议进行中")}</strong><small>${activeNames ? `${escapeHtml(activeNames)} 正在处理` : "主持人正在切换环节"}</small></div>
           <button class="action-button danger" data-action="${project.collaborationMode === "fast" ? "quick-stop" : "meeting-end"}">会长立即结束</button>
         </div>
+        ${progress}
         ${usageLine}
       `;
     }
@@ -646,7 +683,7 @@ function discussionActions(project) {
       return `<div class="meeting-control-card quick-ready"><div><strong>一次建议，直接形成方案与分工</strong><small>所有成员各提交一次建议，议长综合后直接交给会长审批；不会显示成全员表决。</small></div><button class="action-button primary" data-action="quick-start">会长开始快速协作</button></div>${usageLine}`;
     }
     if (project.proposalVote?.status === "running") {
-      return `<div class="meeting-control-card running"><div><span class="live-dot"></span><strong>全员正在真实投票</strong><small>结果必须严格超过 80%，失败或缺票不会模拟补足</small></div></div>${usageLine}`;
+      return `<div class="meeting-control-card running"><div><span class="live-dot"></span><strong>全员正在真实投票</strong><small>结果必须严格超过 80%，失败或缺票不会模拟补足</small></div></div>${workProgressHtml({ completed: project.proposalVote.completedAgentIds?.length || 0, total: project.proposalVote.totalVotes || 0, stage: "成员独立投票", activeNames: (project.proposalVote.activeAgentIds || []).map((id) => agentById(id).name).join("、"), startedAt: project.proposalVote.startedAt })}${usageLine}`;
     }
     if (project.proposalVote?.status === "error") {
       return `<div class="meeting-control-card error"><div><strong>真实表决未完成</strong><small>${escapeHtml(project.proposalVote.error || "请重试")}</small></div><button class="action-button primary" data-action="vote">重新发起真实表决</button></div>${usageLine}`;
@@ -672,12 +709,12 @@ function discussionActions(project) {
     return `${errorText}<div class="discussion-actions"><button class="action-button" data-action="choose-members">调整参会成员</button><button class="action-button primary" data-action="meeting-start">${session.status === "error" || session.status === "ended" ? "会长重新开始真实会议" : "会长开始真实会议"}</button></div>${usageLine}`;
   }
   if (project.phase === "voting") {
-    if (project.executionPlan?.status === "running") return '<div class="meeting-control-card running"><div><span class="live-dot"></span><strong>成员正在真实推荐执行团队</strong><small>正在判断单人执行或多人协作，并推荐具体成员</small></div></div>';
+    if (project.executionPlan?.status === "running") return `<div class="meeting-control-card running"><div><span class="live-dot"></span><strong>表决已通过，正在自动组建执行团队</strong><small>成员正在判断单人执行或多人协作；完成后会自动上报会长</small></div></div>${workProgressHtml({ completed: project.executionPlan.completedAgentIds?.length || 0, total: project.participants?.length || 0, stage: "真实组队", activeNames: (project.executionPlan.activeAgentIds || []).map((id) => agentById(id).name).join("、"), startedAt: project.executionPlan.startedAt })}`;
     if (project.executionPlan?.status === "error") return `<div class="meeting-control-card error"><div><strong>真实组队未完成</strong><small>${escapeHtml(project.executionPlan.error || "请重试")}</small></div><button class="action-button primary" data-action="staffing">重新发起组队</button></div>`;
-    return `<div class="discussion-actions"><button class="action-button primary" data-action="staffing">方案已通过，发起真实执行组队</button></div>`;
+    return `<div class="meeting-control-card running"><div><span class="live-dot"></span><strong>方案已超过八成，正在衔接执行组队</strong><small>无需会长重复点击；系统正在启动成员真实推荐</small></div></div>`;
   }
   if (project.phase === "staffing") {
-    return `<div class="discussion-actions"><button class="action-button primary" data-action="report">上报会长审批</button></div>`;
+    return `<div class="meeting-control-card running"><div><span class="live-dot"></span><strong>执行团队已形成，正在自动上报会长</strong><small>实施权限保持锁定，必须等待会长正式批准</small></div></div>`;
   }
   if (project.phase === "chair_review") {
     return `<div class="discussion-actions"><button class="action-button primary" data-tab-target="charter">查看决议并作出决定</button></div>`;
@@ -686,6 +723,30 @@ function discussionActions(project) {
     return `<div class="discussion-actions"><button class="action-button primary" data-tab-target="results">会长批准已记录 · 前往成果中心</button></div>`;
   }
   return "";
+}
+
+function renderBriefing(project) {
+  const modeLabel = project.collaborationMode === "fast" ? "快速协作" : "正式圆桌";
+  const nextStep = project.collaborationMode === "fast"
+    ? "选择成员后，他们会各提交一次建议，由议长综合方案与分工。"
+    : "选择成员后，他们会先独立提出想法，再处理异议并形成候选方案。";
+  elements.contentView.innerHTML = `
+    <div class="briefing-start-page">
+      <section class="briefing-start-card">
+        <span class="eyebrow">${modeLabel} · 第一步</span>
+        <h2>${escapeHtml(project.title)}</h2>
+        <p>${escapeHtml(project.brief)}</p>
+        <div class="briefing-facts">
+          <article><small>期望交付</small><strong>${escapeHtml(project.deliverable || "由圆桌补充确认")}</strong></article>
+          <article><small>完成标准</small><strong>${project.successCriteria?.length ? `${project.successCriteria.length} 条已填写` : "尚未填写，将作为未知项保留"}</strong></article>
+          <article><small>限制条件</small><strong>${project.constraints?.length ? `${project.constraints.length} 条` : "暂无补充限制"}</strong></article>
+        </div>
+        ${(project.successCriteria || []).length ? `<details><summary>查看完成标准</summary><ul>${project.successCriteria.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul></details>` : ""}
+        <div class="briefing-next-step"><span>下一步</span><p>${nextStep}</p></div>
+        <button class="primary-button briefing-primary-action" data-action="choose-members">选择参与成员 <span>→</span></button>
+      </section>
+    </div>
+  `;
 }
 
 function renderDiscussion(project) {
@@ -713,6 +774,24 @@ function renderDiscussion(project) {
   });
 }
 
+function chairDecisionDockHtml(project, proposal, plan, vote = null) {
+  if (project.phase !== "chair_review" || !plan) return "";
+  const unknownCount = proposalItems(proposal, "unknowns").length;
+  const evidence = vote
+    ? `${vote.approvalPercent}% 赞成 · ${plan.executors?.length || 0} 名实施成员 · ${unknownCount} 项未知`
+    : `议长综合 · ${plan.executors?.length || 0} 名实施成员 · ${unknownCount} 项未知`;
+  return `
+    <section class="chair-decision-dock" aria-label="会长最终审批">
+      <div><span class="eyebrow">会长最终决定</span><strong>${escapeHtml(evidence)}</strong></div>
+      <input id="approval-feedback" placeholder="可选：批准条件或退回原因" />
+      <div class="approval-actions">
+        <button class="secondary-button" data-decision="revise">退回重议</button>
+        <button class="primary-button" data-decision="approve">批准正式开始</button>
+      </div>
+    </section>
+  `;
+}
+
 function renderCharter(project) {
   const vote = project.proposalVote;
   const plan = project.executionPlan;
@@ -726,6 +805,7 @@ function renderCharter(project) {
           <span class="status-pill ${approved ? "approved" : ""}">${approved ? "会长已批准" : "等待会长审批"}</span>
         </div>
         <div class="quick-mode-notice"><strong>快速协作方案</strong><span>成员一次提交建议，由议长综合方案与分工；本流程没有全员投票，不会伪装成超过八成通过。</span></div>
+        ${chairDecisionDockHtml(project, quickProposal, plan)}
         ${proposalLedgerHtml(quickProposal)}
         <div class="resolution-grid">
           <article class="summary-card"><h3>实施流程</h3><ol>${quickProposal.steps.map((step) => `<li>${escapeHtml(step)}</li>`).join("")}</ol></article>
@@ -740,13 +820,6 @@ function renderCharter(project) {
             }).join("")}
           </div>
         </div>
-        ${project.phase === "chair_review" ? `
-          <div class="approval-box">
-            <span class="eyebrow">会长最终决定</span>
-            <h3>是否允许以上成员进入受控实施？</h3>
-            <textarea id="approval-feedback" placeholder="可选：写下批准条件，或说明需要重新协作的地方…"></textarea>
-            <div class="approval-actions"><button class="secondary-button" data-decision="revise">退回重新协作</button><button class="primary-button" data-decision="approve">批准并进入待实施</button></div>
-          </div>` : ""}
         ${project.phase === "execution" ? `<div class="approval-box approved-box"><span class="eyebrow">Approved</span><h3>会长已批准快速协作方案</h3><p>请前往“成果中心”单独确认开始实施；批准本身不会自动调用员工。</p><button class="primary-button" data-tab-target="results">进入成果中心</button></div>` : ""}
       </div>
     `;
@@ -770,7 +843,7 @@ function renderCharter(project) {
     elements.contentView.innerHTML = `
       <div class="charter-view">
         <div class="view-intro"><div><span class="eyebrow">Real vote</span><h2>${escapeHtml(vote.title)}</h2><p>${escapeHtml(vote.summary)}</p></div></div>
-        <div class="empty-card">${vote.status === "running" ? "所有成员正在通过各自真实执行器独立投票，请稍候。" : `真实表决未完成：${escapeHtml(vote.error || "未知错误")}<br><br><button class="action-button primary" data-action="vote">重新发起真实表决</button>`}</div>
+        <div class="empty-card">${vote.status === "running" ? `所有成员正在通过各自真实执行器独立投票，请稍候。${workProgressHtml({ completed: vote.completedAgentIds?.length || 0, total: vote.totalVotes || 0, stage: "成员独立投票", activeNames: (vote.activeAgentIds || []).map((id) => agentById(id).name).join("、"), startedAt: vote.startedAt })}` : `真实表决未完成：${escapeHtml(vote.error || "未知错误")}<br><br><button class="action-button primary" data-action="vote">重新发起真实表决</button>`}</div>
       </div>`;
     return;
   }
@@ -792,6 +865,7 @@ function renderCharter(project) {
         <div class="vote-bar"><i style="width:${Math.min(100, vote.approvalPercent)}%"></i><b style="left:80%">80%</b></div>
         <p>${vote.yesVotes} / ${vote.totalVotes} 票赞成；至少需要 ${vote.requiredYes} 票。规则是“严格超过八成”，恰好 80% 不通过。</p>
       </div>
+      ${chairDecisionDockHtml(project, vote, plan, vote)}
       ${proposalLedgerHtml(vote)}
       <div class="resolution-grid">
         <article class="summary-card">
@@ -828,20 +902,9 @@ function renderCharter(project) {
       ` : ""}
       ${project.phase === "voting" && plan?.status === "running" ? '<div class="empty-card">成员正在真实推荐实施方式与具体成员，请稍候。</div>' : ""}
       ${project.phase === "voting" && plan?.status === "error" ? `<div class="resolution-action"><button class="primary-button" data-action="staffing">真实组队失败，重新发起</button></div>` : ""}
-      ${project.phase === "voting" && !plan ? `<div class="resolution-action"><button class="primary-button" data-action="staffing">发起真实执行组队</button></div>` : ""}
+      ${project.phase === "voting" && !plan ? `<div class="empty-card">方案已通过，系统正在自动衔接真实执行组队。</div>` : ""}
       ${project.phase === "deliberation" && !vote.passed ? `<div class="resolution-action"><button class="primary-button" data-tab-target="discussion">未通过，返回圆桌继续碰撞</button></div>` : ""}
-      ${project.phase === "staffing" ? `<div class="resolution-action"><button class="primary-button" data-action="report">确认并上报会长</button></div>` : ""}
-      ${project.phase === "chair_review" ? `
-        <div class="approval-box">
-          <span class="eyebrow">会长最终决定</span>
-          <h3>是否允许以上成员正式开始实施？</h3>
-          <textarea id="approval-feedback" placeholder="可选：写下批准条件，或说明需要重新讨论的地方…"></textarea>
-          <div class="approval-actions">
-            <button class="secondary-button" data-decision="revise">退回圆桌重议</button>
-            <button class="primary-button" data-decision="approve">批准正式开始</button>
-          </div>
-        </div>
-      ` : ""}
+      ${project.phase === "staffing" ? `<div class="empty-card">执行团队已经形成，系统正在自动上报会长。</div>` : ""}
       ${project.phase === "execution" ? `<div class="approval-box approved-box"><span class="eyebrow">Approved</span><h3>会长已批准方案</h3><p>批准结果已记录；请前往成果中心单独确认开始受控实施。平台不会自动运行，也不开放任意终端、网络或外部服务。</p><button class="primary-button" data-tab-target="results">进入成果中心</button></div>` : ""}
     </div>
   `;
@@ -857,6 +920,41 @@ function implementationStatusLabel(status) {
     cancelled: "已停止",
     error: "实施暂停"
   }[status] || "尚未开始";
+}
+
+function artifactPreviewHtml(project, artifacts) {
+  if (!artifacts.length) return "";
+  const preview = app.activeArtifactPreview?.projectId === project.id ? app.activeArtifactPreview : null;
+  if (!preview) return '<section class="artifact-preview loading"><span class="live-dot"></span> 正在载入第一个交付文件…</section>';
+  return `
+    <section class="artifact-preview ${preview.error ? "error" : ""}" aria-live="polite">
+      <div class="artifact-preview-head">
+        <div><span class="eyebrow">Inline preview</span><h3>${escapeHtml(preview.path)}</h3></div>
+        <span>${preview.loading ? "载入中" : preview.error ? "无法预览" : "安全文本预览"}</span>
+      </div>
+      ${preview.loading ? '<div class="artifact-preview-loading"><span class="live-dot"></span> 正在读取真实成果文件…</div>' : preview.error ? `<p>${escapeHtml(preview.error)}</p>` : `<pre>${escapeHtml(preview.content)}</pre>`}
+    </section>
+  `;
+}
+
+async function loadArtifactPreview(projectId, artifact) {
+  if (!artifact || app.artifactPreviewBusy) return;
+  const path = artifact.path;
+  if (app.activeArtifactPreview?.projectId === projectId && app.activeArtifactPreview.path === path && !app.activeArtifactPreview.error) return;
+  app.artifactPreviewBusy = true;
+  app.activeArtifactPreview = { projectId, path, content: "", error: "", loading: true };
+  render();
+  try {
+    const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(path)}`);
+    if (!response.ok) throw new Error(`读取失败（HTTP ${response.status}）`);
+    const content = await response.text();
+    app.activeArtifactPreview = { projectId, path, content, error: "", loading: false };
+  } catch (error) {
+    app.activeArtifactPreview = { projectId, path, content: "", error: error.message || "无法读取成果文件", loading: false };
+  } finally {
+    app.artifactPreviewBusy = false;
+    render();
+  }
 }
 
 function renderResults(project) {
@@ -876,6 +974,7 @@ function renderResults(project) {
   const reports = implementation?.memberReports || [];
   const openIssues = implementation?.openIssues || [];
   const canStart = ["awaiting-start", "revision-requested", "cancelled", "error"].includes(status);
+  const implementationProgress = implementation?.progress || {};
   elements.contentView.innerHTML = `
     <div class="results-view">
       <div class="view-intro">
@@ -891,15 +990,17 @@ function renderResults(project) {
           <button class="primary-button" data-action="implementation-start">${status === "revision-requested" ? "确认重新实施" : "会长确认开始"}</button>
         </div>` : ""}
 
-      ${status === "running" ? `<div class="implementation-running"><span class="live-dot"></span><div><strong>批准成员正在生成成果</strong><small>页面会自动更新；会长可以随时终止真实调用。</small></div><button class="action-button danger" data-action="implementation-stop">停止实施</button></div>` : ""}
+      ${status === "running" ? `<div class="implementation-running"><span class="live-dot"></span><div><strong>批准成员正在生成成果</strong><small>页面会自动更新；会长可以随时终止真实调用。</small></div><button class="action-button danger" data-action="implementation-stop">停止实施</button></div>${workProgressHtml({ completed: implementationProgress.completedAgentIds?.length || 0, total: implementationProgress.total || project.executionPlan?.executors?.length || 0, stage: implementationProgress.stage || "准备真实实施", activeNames: (implementationProgress.activeAgentIds || []).map((id) => agentById(id).name).join("、"), startedAt: implementation.startedAt })}` : ""}
 
       ${artifacts.length ? `
         <section class="deliverable-section">
           <div class="section-heading"><div><span class="eyebrow">Artifacts</span><h3>交付文件</h3></div><span>${artifacts.length} 个</span></div>
           <div class="artifact-list">${artifacts.map((artifact) => {
             const href = `/api/projects/${encodeURIComponent(project.id)}/artifacts/${encodeURIComponent(artifact.path)}`;
-            return `<article class="artifact-card"><div><strong>${escapeHtml(artifact.path)}</strong><small>${Math.max(1, Math.round(artifact.bytes / 1024))}KB · SHA-256 ${escapeHtml(artifact.checksum.slice(0, 12))}</small></div><div><a href="${href}" target="_blank" rel="noreferrer">查看</a><a href="${href}?download=1">保存</a></div></article>`;
+            const active = app.activeArtifactPreview?.projectId === project.id && app.activeArtifactPreview.path === artifact.path;
+            return `<article class="artifact-card ${active ? "active" : ""}"><div><strong>${escapeHtml(artifact.path)}</strong><small>${Math.max(1, Math.round(artifact.bytes / 1024))}KB · SHA-256 ${escapeHtml(artifact.checksum.slice(0, 12))}</small></div><div><button type="button" data-action="preview-artifact" data-artifact-path="${escapeHtml(artifact.path)}">${active ? "正在查看" : "预览"}</button><a href="${href}?download=1">保存</a></div></article>`;
           }).join("")}</div>
+          ${artifactPreviewHtml(project, artifacts)}
         </section>` : ""}
 
       ${checks.length ? `
@@ -923,6 +1024,9 @@ function renderResults(project) {
       ${status === "accepted" ? `<div class="acceptance-box accepted"><span class="eyebrow">Accepted</span><h3>会长已确认本次成果</h3><p>${escapeHtml(implementation.acceptanceFeedback || "成果已通过验收")}</p></div>` : ""}
     </div>
   `;
+  if (artifacts.length && app.activeArtifactPreview?.projectId !== project.id && !app.artifactPreviewBusy) {
+    queueMicrotask(() => loadArtifactPreview(project.id, artifacts[0]));
+  }
 }
 
 function renderHistory(project) {
@@ -1180,6 +1284,7 @@ function renderMainContent(project) {
   if (app.activeSection === "assemble") return renderAssembly(project);
   if (app.activeSection === "employees") return renderDirectory();
   if (app.activeSection === "tools") return renderTools();
+  if (project.phase === "briefing") return renderBriefing(project);
   if (app.activeTab === "charter") return renderCharter(project);
   if (app.activeTab === "results") return renderResults(project);
   if (app.activeTab === "history") return renderHistory(project);
@@ -1212,6 +1317,18 @@ function syncBackgroundPolling() {
   }, 1200);
 }
 
+function updateTaskModeNote() {
+  const mode = document.querySelector('#new-task-form input[name="collaborationMode"]:checked')?.value || "formal";
+  elements.taskFlowNote.textContent = mode === "fast"
+    ? "提出后先选择参与成员。成员各提交一次真实建议，由议长综合方案与分工并上报会长；只有会长批准并再次确认后才会开始受控实施。快速协作不进行全员投票。"
+    : "提出后先选择参会成员。成员完成思想碰撞与严格超过八成的真实表决后，系统会自动完成执行组队并上报会长；只有会长批准并再次确认后才会开始受控实施。";
+}
+
+function openNewTaskDialog() {
+  updateTaskModeNote();
+  elements.newTaskDialog.showModal();
+}
+
 function render() {
   if (!app.state) return;
   const project = currentProject();
@@ -1219,6 +1336,7 @@ function render() {
   if (!project) {
     app.activeSection = "home";
     document.body.classList.add("focus-mode");
+    document.body.classList.remove("briefing-mode");
     document.querySelector(".project-header").style.display = "none";
     elements.phaseTrack.style.display = "none";
     elements.roomTabs.style.display = "none";
@@ -1239,11 +1357,13 @@ function render() {
   renderPhaseTrack(project);
 
   const inMeeting = app.activeSection === "meeting";
+  const briefingOnly = inMeeting && project.phase === "briefing";
+  document.body.classList.toggle("briefing-mode", briefingOnly);
   document.querySelector(".project-header").style.display = focusMode ? "none" : "flex";
   elements.projectTitle.textContent = inMeeting ? `${project.title} · ${project.collaborationMode === "fast" ? "快速协作" : "圆桌会议"}` : app.activeSection === "employees" ? "AI 员工名册" : "执行器接入";
-  elements.phaseTrack.style.display = inMeeting ? "grid" : "none";
-  elements.roomTabs.style.display = inMeeting ? "flex" : "none";
-  elements.messageForm.style.display = inMeeting ? "grid" : "none";
+  elements.phaseTrack.style.display = inMeeting && !briefingOnly ? "grid" : "none";
+  elements.roomTabs.style.display = inMeeting && !briefingOnly ? "flex" : "none";
+  elements.messageForm.style.display = inMeeting && !briefingOnly && app.activeTab === "discussion" ? "grid" : "none";
   elements.deleteProjectButton.style.display = inMeeting ? "inline-flex" : "none";
   elements.discussionCount.textContent = project.messages.filter((item) => item.sender === "human" || item.real).length;
   elements.charterBadge.textContent = project.collaborationMode === "fast"
@@ -1252,6 +1372,7 @@ function render() {
   elements.resultsBadge.textContent = implementationStatusLabel(project.implementation?.status);
 
   document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.section === app.activeSection));
+  elements.mobileNav?.querySelectorAll("[data-mobile-section]").forEach((item) => item.classList.toggle("active", item.dataset.mobileSection === app.activeSection));
   document.querySelectorAll(".room-tab").forEach((tab) => tab.classList.toggle("active", tab.dataset.tab === app.activeTab));
   renderMainContent(project);
   syncBackgroundPolling();
@@ -1335,6 +1456,12 @@ elements.contentView.addEventListener("click", async (event) => {
   const actionTarget = event.target.closest("[data-action]");
   if (actionTarget) {
     const action = actionTarget.dataset.action;
+    if (action === "preview-artifact") {
+      const project = currentProject();
+      const artifact = project?.implementation?.artifacts?.find((item) => item.path === actionTarget.dataset.artifactPath);
+      if (!artifact) return showToast("没有找到这个成果文件");
+      return loadArtifactPreview(project.id, artifact);
+    }
     if (action === "scan-executors") {
       if (app.executorScanBusy) return;
       app.executorScanBusy = true;
@@ -1517,7 +1644,7 @@ elements.contentView.addEventListener("click", async (event) => {
       render();
       return;
     }
-    if (action === "new-task") return elements.newTaskDialog.showModal();
+    if (action === "new-task") return openNewTaskDialog();
     if (action === "open-tasks") {
       if (!app.state.projects.length) return showToast("目前还没有任务");
       if (!app.state.projects.some((project) => project.id === app.state.activeProjectId)) {
@@ -1648,6 +1775,17 @@ document.querySelectorAll(".nav-item").forEach((item) => {
   });
 });
 
+elements.mobileNav?.addEventListener("click", (event) => {
+  const action = event.target.closest("[data-mobile-action]")?.dataset.mobileAction;
+  if (action === "new-task") return openNewTaskDialog();
+  const section = event.target.closest("[data-mobile-section]")?.dataset.mobileSection;
+  if (!section) return;
+  if (section === "meeting" && !app.state?.projects?.length) return showToast("目前还没有任务，请先提出一个任务");
+  app.activeSection = section;
+  if (section === "meeting") app.activeTab = "discussion";
+  render();
+});
+
 elements.projectList.addEventListener("click", (event) => {
   const target = event.target.closest("[data-project-id]");
   if (!target) return;
@@ -1686,7 +1824,10 @@ elements.messageInput.addEventListener("keydown", (event) => {
   }
 });
 
-document.querySelector("#new-task-button").addEventListener("click", () => elements.newTaskDialog.showModal());
+document.querySelector("#new-task-button").addEventListener("click", openNewTaskDialog);
+document.querySelector("#new-task-form").addEventListener("change", (event) => {
+  if (event.target.name === "collaborationMode") updateTaskModeNote();
+});
 document.querySelector("#invite-agent-button").addEventListener("click", () => elements.agentDialog.showModal());
 document.querySelector("#add-agent-mini").addEventListener("click", () => elements.agentDialog.showModal());
 elements.deleteProjectButton.addEventListener("click", async () => {
@@ -1801,6 +1942,7 @@ document.querySelector("#new-task-form").addEventListener("submit", async (event
     app.state = await api("/api/projects", { method: "POST", body: JSON.stringify(payload) });
     elements.newTaskDialog.close();
     formElement.reset();
+    updateTaskModeNote();
     app.activeSection = "assemble";
     app.activeTab = "discussion";
     app.selectedAgents = new Set();

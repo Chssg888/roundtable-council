@@ -67,7 +67,17 @@ await writeFile(statePath, `${JSON.stringify({
       votes: [{ agentId: agent.id, choice: "approve", reason: "验证与退出边界明确" }],
       status: "passed"
     },
-    executionPlan: null,
+    executionPlan: {
+      id: "execution-plan-ledger",
+      status: "submitted-to-chair",
+      mode: "single",
+      modeLabel: "单一成员执行",
+      reason: "唯一参会成员负责实施并提交证据。",
+      executors: [{ agentId: agent.id, role: "实施负责人", owns: "完成交付并提交验收证据" }],
+      modeVotes: [],
+      approvalPercent: 100,
+      submittedAt: new Date().toISOString()
+    },
     createdAt: new Date().toISOString(),
     charter: null,
     messages: [],
@@ -105,6 +115,10 @@ try {
   await page.locator('[data-action="open-tasks"]').click();
   await page.locator('[data-tab-target="charter"]').click();
   await page.getByRole("heading", { name: "决议账本", exact: true }).waitFor();
+  await page.locator(".chair-decision-dock").waitFor();
+  assert.equal(await page.locator('[data-decision="approve"]').count(), 1);
+  const approvalBox = await page.locator(".chair-decision-dock").boundingBox();
+  assert.ok(approvalBox && approvalBox.y < 900, "会长审批入口应出现在首屏");
 
   const ledger = page.locator(".decision-ledger");
   const ledgerText = await ledger.innerText();
@@ -115,6 +129,23 @@ try {
   assert.deepEqual(errors, []);
 
   await page.screenshot({ path: path.join(runRoot, "decision-ledger.png"), fullPage: true });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await page.locator("#mobile-nav button:visible").count(), 4);
+  assert.equal(await page.locator(".phase-step:visible").count(), 1);
+  const viewportMetrics = await page.evaluate(() => ({ width: document.documentElement.scrollWidth, viewport: window.innerWidth }));
+  assert.ok(viewportMetrics.width <= viewportMetrics.viewport, "手机端不应产生页面横向溢出");
+
+  await page.request.post(`http://127.0.0.1:${port}/api/projects`, {
+    data: { title: "只看任务再选人", brief: "选人之前隐藏会议操作和完整阶段导航。", collaborationMode: "formal" }
+  });
+  await page.reload({ waitUntil: "networkidle" });
+  await page.locator('[data-action="open-tasks"]').click();
+  await page.locator(".briefing-start-card").waitFor();
+  assert.equal(await page.locator("#phase-track:visible").count(), 0);
+  assert.equal(await page.locator(".room-tabs:visible").count(), 0);
+  assert.equal(await page.locator("#message-form:visible").count(), 0);
+  assert.equal(await page.locator('[data-action="choose-members"]:visible').count(), 1);
   console.log("PASS decision ledger UI");
 } finally {
   await browser.close();

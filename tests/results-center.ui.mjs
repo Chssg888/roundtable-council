@@ -104,6 +104,8 @@ try {
   assert.match(resultsText, /deliverable\.md/);
   assert.match(resultsText, /成员自报/);
   assert.match(resultsText, /尚未在外部生产环境运行/);
+  await page.locator(".artifact-preview pre").waitFor();
+  assert.match(await page.locator(".artifact-preview pre").innerText(), /这是等待会长核对的文本交付/);
   const artifactResponse = await page.request.get(`http://127.0.0.1:${port}/api/projects/${projectId}/artifacts/deliverable.md`);
   assert.equal(artifactResponse.status(), 200);
   assert.match(await artifactResponse.text(), /等待会长核对/);
@@ -112,6 +114,10 @@ try {
   await page.locator("#new-task-button").click();
   assert.equal(await page.locator('input[name="collaborationMode"]').count(), 2);
   assert.equal(await page.locator('input[name="collaborationMode"]:checked').getAttribute("value"), "formal");
+  assert.match(await page.locator("#task-flow-note").innerText(), /严格超过八成/);
+  await page.locator('input[name="collaborationMode"][value="fast"]').check();
+  assert.match(await page.locator("#task-flow-note").innerText(), /快速协作不进行全员投票/);
+  assert.doesNotMatch(await page.locator("#task-flow-note").innerText(), /严格超过八成/);
   await page.keyboard.press("Escape");
 
   await page.locator('[data-section="employees"]').click();

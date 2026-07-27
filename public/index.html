@@ -128,6 +128,13 @@
       </aside>
     </div>
 
+    <nav class="mobile-nav" id="mobile-nav" aria-label="手机端主导航">
+      <button data-mobile-section="meeting"><span>圆</span><small>任务</small></button>
+      <button data-mobile-section="employees"><span>员</span><small>员工</small></button>
+      <button data-mobile-section="tools"><span>接</span><small>接线</small></button>
+      <button data-mobile-action="new-task"><span>＋</span><small>新任务</small></button>
+    </nav>
+
     <dialog id="new-task-dialog" class="modal">
       <form method="dialog" id="new-task-form">
         <div class="modal-head">
@@ -168,7 +175,7 @@
           限制条件
           <input name="constraints" placeholder="用逗号分隔，例如：本地优先，关键操作需审批" />
         </label>
-        <div class="modal-note">提出后先选择参会成员。思想碰撞、超过八成表决、执行组队和会长批准全部完成后，才会形成待实施决议；当前版本不自动执行项目。</div>
+        <div class="modal-note" id="task-flow-note">提出后先选择参会成员。成员完成思想碰撞与严格超过八成的真实表决后，系统会自动完成执行组队并上报会长；只有会长批准并再次确认后才会开始受控实施。</div>
         <div class="modal-actions">
           <button class="secondary-button" type="button" data-close-dialog>取消</button>
           <button class="primary-button" value="default" type="submit">提出任务并选人</button>

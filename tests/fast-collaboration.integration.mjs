@@ -134,6 +134,8 @@ try {
   project = state.projects.find((item) => item.id === projectId);
   assert.equal(project.implementation.artifacts[0].path, "deliverable.md");
   assert.equal(project.implementation.memberReports.length, 2);
+  assert.equal(project.implementation.progress.completedAgentIds.length, 2);
+  assert.equal(project.implementation.progress.stage, "成果生成完成，等待会长验收");
   assert.ok(project.implementation.memberReports.every((item) => item.evidenceSource === "real-executor-response"));
   assert.ok(project.implementation.checks.every((item) => ["passed", "failed", "unknown"].includes(item.status)));
 
