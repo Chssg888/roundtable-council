@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -8,6 +8,7 @@ const root = path.resolve(import.meta.dirname, "..");
 const port = 4206;
 const runRoot = path.join(root, "tests", "tmp", crypto.randomUUID());
 const statePath = path.join(runRoot, "state.json");
+const promptLogPath = path.join(runRoot, "prompts.log");
 await mkdir(runRoot, { recursive: true });
 
 const agents = ["A", "B"].map((suffix) => ({
@@ -35,6 +36,7 @@ const server = spawn(process.execPath, [path.join(root, "server.mjs")], {
     PORT: String(port),
     STATE_PATH: statePath,
     CODEX_EXECUTABLE: path.join(root, "tests", "fake-codex.mjs"),
+    FAKE_LOG_PATH: promptLogPath,
     FAKE_DELAY_MS: "20"
   },
   windowsHide: true,
@@ -137,6 +139,9 @@ try {
   assert.equal(project.implementation.progress.completedAgentIds.length, 2);
   assert.equal(project.implementation.progress.stage, "成果生成完成，等待会长验收");
   assert.ok(project.implementation.memberReports.every((item) => item.evidenceSource === "real-executor-response"));
+  const promptLog = await readFile(promptLogPath, "utf8");
+  assert.match(promptLog, /圆桌会议平台当前项目状态与审计记录/);
+  assert.match(promptLog, /"status":"chair-approved"/);
   assert.ok(project.implementation.checks.every((item) => ["passed", "failed", "unknown"].includes(item.status)));
 
   state = await api(`/api/projects/${projectId}/acceptance`, {

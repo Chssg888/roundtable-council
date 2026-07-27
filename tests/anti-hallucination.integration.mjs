@@ -72,6 +72,13 @@ try {
   assert.equal(internal.response.status, 400);
   assert.match(internal.payload.error, /内部启动垫片/);
 
+  const wrongProgram = await request("/api/executors/inspect-path", {
+    method: "POST",
+    body: JSON.stringify({ inputPath: path.join(binDir, "opencode.cmd"), adapterHint: "codex" })
+  });
+  assert.equal(wrongProgram.response.status, 400);
+  assert.match(wrongProgram.payload.error, /启动检测未通过/);
+
   state = await api("/api/agents/import", {
     method: "POST",
     body: JSON.stringify({
@@ -90,6 +97,7 @@ try {
   const codex = flattened.find((item) => item.suggestedAdapter === "codex" && item.executable.endsWith("codex.cmd"));
   const opencode = flattened.find((item) => item.suggestedAdapter === "opencode");
   assert.ok(codex?.connectable);
+  assert.ok(flattened.filter((item) => item.connectable).every((item) => /启动检测通过/.test(item.evidence)), "只有通过真实启动检测的程序线索才能显示为可登记");
   assert.ok(opencode, "深度扫描应识别更多本地 Agent 线索");
   assert.equal(opencode.supported, false);
   assert.equal(opencode.connectable, false, "没有适配器的发现结果不得冒充可接入");

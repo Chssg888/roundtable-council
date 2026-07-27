@@ -31,6 +31,7 @@ const quickCollaborationPromises = new Map();
 const implementationControllers = new Map();
 const implementationPromises = new Map();
 const executorTimeoutMs = Number(process.env.EXECUTOR_TIMEOUT_MS || 240_000);
+const implementationTimeoutMs = Math.max(executorTimeoutMs, Number(process.env.IMPLEMENTATION_TIMEOUT_MS || 600_000));
 let lastAutoSync = { checkedAt: null, added: 0, discovered: 0 };
 const scanLimits = {
   maxCustomRoots: 12,
@@ -1266,6 +1267,14 @@ async function ensureState() {
         project.implementation = null;
         migrated = true;
       }
+      if (project.implementation?.status === "accepted" && project.implementation.acceptedAt) {
+        const acceptedTime = new Date(project.implementation.acceptedAt).getTime();
+        const updatedTime = new Date(project.implementation.updatedAt || 0).getTime();
+        if (!updatedTime || acceptedTime > updatedTime) {
+          project.implementation.updatedAt = project.implementation.acceptedAt;
+          migrated = true;
+        }
+      }
       for (const item of project.messages || []) {
         if (item.content?.includes("我的执行连接尚未授权，目前先参与讨论")) {
           item.content = item.content.replace(
@@ -1440,6 +1449,8 @@ function selectMeetingChair(project, allAgents) {
 
 function isInternalRuntimePath(value) {
   const normalized = normalizePathKey(value || "");
+  const trustedLocalCodexCopy = normalizePathKey(path.join(os.homedir(), ".codex", ".sandbox-bin", process.platform === "win32" ? "codex.exe" : "codex"));
+  if (normalized === trustedLocalCodexCopy) return false;
   return internalRuntimePathPatterns.some((pattern) => normalized.includes(pattern));
 }
 
@@ -1453,6 +1464,7 @@ function codexExecutableCandidates() {
   const executableName = process.platform === "win32" ? "codex.exe" : "codex";
   return uniquePaths([
     process.env.CODEX_EXECUTABLE,
+    path.join(os.homedir(), ".codex", ".sandbox-bin", executableName),
     path.join(os.homedir(), ".local", "bin", executableName)
   ].filter(Boolean).map(expandHome));
 }
@@ -2015,6 +2027,14 @@ async function inspectManualExecutorPath(inputPath, adapterHint) {
   const hintedAdapter = supportedAdapters.includes(adapterHint) ? adapterHint : "";
   const suggestedAdapter = inferredAdapter || hintedAdapter || "codex";
   const typeDetection = inferredAdapter ? "path-name" : hintedAdapter ? "selected-agent" : "unknown";
+  let version = "";
+  if (typeDetection !== "unknown") {
+    try {
+      version = await probeExecutor(executable, suggestedAdapter, launchArgs);
+    } catch (error) {
+      throw new Error(`程序路径存在，但启动检测未通过：${error.message}`);
+    }
+  }
   const scanToken = crypto.randomUUID();
   executorScanTokens.set(scanToken, {
     executable,
@@ -2042,7 +2062,8 @@ async function inspectManualExecutorPath(inputPath, adapterHint) {
     kind: shortcutPath ? "shortcut" : "program",
     alreadyConnected: false,
     alreadyRegistered: false,
-    matchedAgents: []
+    matchedAgents: [],
+    version
   };
 }
 
@@ -2073,8 +2094,18 @@ async function discoverExecutors(state, options = {}) {
       const seenKey = `${definition.adapter}:${normalized}`;
       if (seen.has(seenKey)) continue;
       seen.add(seenKey);
-      const scanToken = crypto.randomUUID();
+      let version = "";
+      let probeError = "";
       if (definition.supported) {
+        try {
+          version = await probeExecutor(executable, definition.adapter);
+        } catch (error) {
+          probeError = String(error.message || "启动检测失败").slice(0, 180);
+        }
+      }
+      const connectable = definition.supported && Boolean(version);
+      const scanToken = connectable ? crypto.randomUUID() : "";
+      if (connectable) {
         executorScanTokens.set(scanToken, {
           executable,
           suggestedAdapter: definition.adapter,
@@ -2084,18 +2115,18 @@ async function discoverExecutors(state, options = {}) {
         });
       }
       foundForType.push({
-        scanToken: definition.supported ? scanToken : "",
+        scanToken,
         suggestedAdapter: definition.adapter,
         label: definition.label,
         executable,
         displayPath: executable,
         kind: "program",
         supported: definition.supported,
-        connectable: definition.supported,
+        connectable,
         alreadyRegistered: Boolean(registeredExecutable && normalizePathKey(registeredExecutable) === normalized),
         alreadyConnected: Boolean(registeredExecutable && normalizePathKey(registeredExecutable) === normalized),
         source: pathCandidates.some((item) => normalizePathKey(item) === normalized) ? "系统 PATH" : "常用安装位置",
-        evidence: "程序位置匹配",
+        evidence: connectable ? `程序位置匹配 · 启动检测通过（${version}）` : definition.supported ? `程序位置匹配 · 启动检测失败（${probeError || "没有版本响应"}）` : "程序位置匹配",
         confidence: "strong",
         matchedAgents: matchedAgents.map((agent) => ({ id: agent.id, name: agent.name }))
       });
@@ -2107,7 +2138,17 @@ async function discoverExecutors(state, options = {}) {
       const programSeenKey = `${definition.adapter}:${normalized}`;
       if (seen.has(seenKey) || (["program", "shortcut"].includes(found.kind) && seen.has(programSeenKey))) continue;
       seen.add(seenKey);
-      const connectable = definition.supported && ["program", "shortcut"].includes(found.kind);
+      const startupCandidate = definition.supported && found.kind === "program";
+      let deepVersion = "";
+      let deepProbeError = "";
+      if (startupCandidate) {
+        try {
+          deepVersion = await probeExecutor(candidatePath, definition.adapter);
+        } catch (error) {
+          deepProbeError = String(error.message || "启动检测失败").slice(0, 180);
+        }
+      }
+      const connectable = startupCandidate && Boolean(deepVersion);
       const scanToken = connectable ? crypto.randomUUID() : "";
       if (connectable) {
         executorScanTokens.set(scanToken, {
@@ -2134,7 +2175,11 @@ async function discoverExecutors(state, options = {}) {
         alreadyRegistered: Boolean(registeredExecutable && normalizePathKey(registeredExecutable) === normalized),
         alreadyConnected: Boolean(registeredExecutable && normalizePathKey(registeredExecutable) === normalized),
         source: found.kind === "configuration" ? "全盘配置线索" : found.kind === "shortcut" ? "全盘快捷方式" : "全盘程序文件",
-        evidence: found.evidence,
+        evidence: connectable
+          ? `${found.evidence} · 启动检测通过（${deepVersion}）`
+          : startupCandidate
+            ? `${found.evidence} · 启动检测失败（${deepProbeError || "没有版本响应"}）`
+            : `${found.evidence} · 需手动路径核对`,
         confidence: found.confidence,
         matchedAgents: matchedAgents.map((agent) => ({ id: agent.id, name: agent.name }))
       });
@@ -2481,7 +2526,7 @@ function spawnExecutorProcess(executable, args, options) {
   return spawn(executable, args, options);
 }
 
-function runCodexExecutor({ executable, launchArgs = [], workspace, prompt, model, capabilities, runtimeHome, threadId, signal }) {
+function runCodexExecutor({ executable, launchArgs = [], workspace, prompt, model, capabilities, runtimeHome, threadId, signal, timeoutMs = executorTimeoutMs }) {
   return new Promise((resolve, reject) => {
     const fullConfig = Boolean(capabilities?.configLoaded && capabilities?.safeForDiscussionConfig);
     const resume = Boolean(threadId);
@@ -2546,7 +2591,7 @@ function runCodexExecutor({ executable, launchArgs = [], workspace, prompt, mode
     const timer = setTimeout(() => {
       timedOut = true;
       child.kill();
-    }, executorTimeoutMs);
+    }, timeoutMs);
 
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk) => {
@@ -2576,7 +2621,7 @@ function runCodexExecutor({ executable, launchArgs = [], workspace, prompt, mode
       cleanup();
       parseLine(stdoutBuffer);
       if (aborted) return reject(new Error("会议已由会长结束"));
-      if (timedOut) return reject(new Error(`真实 Codex 在 ${Math.round(executorTimeoutMs / 1000)} 秒内没有完成`));
+      if (timedOut) return reject(new Error(`真实 Codex 在 ${Math.round(timeoutMs / 1000)} 秒内没有完成`));
         if (finalMessage) return resolve({
           text: finalMessage,
           threadId: returnedThreadId || threadId,
@@ -2593,10 +2638,10 @@ function runCodexExecutor({ executable, launchArgs = [], workspace, prompt, mode
   });
 }
 
-function runClaudeExecutor({ executable, launchArgs = [], workspace, prompt, model, runtimeHome, threadId, signal }) {
+function runClaudeExecutor({ executable, launchArgs = [], workspace, prompt, model, runtimeHome, threadId, signal, timeoutMs = executorTimeoutMs }) {
   return new Promise((resolve, reject) => {
     const safeThreadId = /^[A-Za-z0-9._:-]+$/.test(String(threadId || "")) ? threadId : "";
-    const args = ["-p", "Follow the complete meeting instructions from standard input.", "--output-format", "json", "--permission-mode", "plan", "--max-turns", "1"];
+    const args = ["-p", "--output-format", "json", "--permission-mode", "plan", "--max-turns", "1"];
     if (safeThreadId) args.push("--resume", safeThreadId);
     if (model && model !== "inherit") args.push("--model", model);
     const childEnv = { ...process.env };
@@ -2621,7 +2666,7 @@ function runClaudeExecutor({ executable, launchArgs = [], workspace, prompt, mod
     const timer = setTimeout(() => {
       timedOut = true;
       child.kill();
-    }, executorTimeoutMs);
+    }, timeoutMs);
     const cleanup = () => {
       clearTimeout(timer);
       signal?.removeEventListener("abort", abortHandler);
@@ -2647,7 +2692,7 @@ function runClaudeExecutor({ executable, launchArgs = [], workspace, prompt, mod
       finished = true;
       cleanup();
       if (aborted) return reject(new Error("会议已由会长结束"));
-      if (timedOut) return reject(new Error(`真实 Claude Code 在 ${Math.round(executorTimeoutMs / 1000)} 秒内没有完成`));
+      if (timedOut) return reject(new Error(`真实 Claude Code 在 ${Math.round(timeoutMs / 1000)} 秒内没有完成`));
       try {
         const payload = JSON.parse(stdout.trim());
         const text = String(payload.result || "").trim();
@@ -2844,7 +2889,8 @@ async function runExecutorLiveCheck(adapter, launch, agent) {
         ? await runOpenClawExecutor(common)
         : await runHermesExecutor(common);
   if (!String(result.text || "").includes(marker)) {
-    throw new Error("Agent 返回了内容，但没有按要求完成连接自检");
+    const diagnostic = String(result.text || "").replace(/\s+/g, " ").trim().slice(0, 180);
+    throw new Error(`Agent 返回了内容，但没有按要求完成连接自检${diagnostic ? `（返回：${diagnostic}）` : ""}`);
   }
   return { marker, result };
 }
@@ -2865,7 +2911,7 @@ function executorConversationFingerprint(agent) {
   return agent.capabilityManifest?.fingerprint || agent.configRef?.checksum || `${agent.sourceType || agent.adapter || "agent"}:identity`;
 }
 
-async function runRealAgentTurn({ state, project, agent, prompt, signal, freshThread = false }) {
+async function runRealAgentTurn({ state, project, agent, prompt, signal, freshThread = false, timeoutMs = executorTimeoutMs }) {
   const executor = await realExecutorForAgent(agent);
   if (!executor.available) throw new Error(executor.reason || "真实执行器不可用");
   const workspace = await prepareExecutorWorkspace(project);
@@ -2881,6 +2927,7 @@ async function runRealAgentTurn({ state, project, agent, prompt, signal, freshTh
     runtimeHome: agent.runtimeHome,
     threadId,
     signal,
+    timeoutMs,
     agent
   };
   let result;
@@ -3754,6 +3801,47 @@ function normalizeImplementationResponse(payload) {
 async function buildImplementationPrompt(state, project, agent, role, contributions = []) {
   const tuning = await agentInstructions(agent);
   const proposal = project.proposalVote || project.candidateProposal;
+  const platformEvidence = JSON.stringify({
+    capturedAt: now(),
+    evidenceScope: "圆桌会议平台当前项目状态与审计记录；不是外部独立验证",
+    projectId: project.id,
+    phase: project.phase,
+    meeting: {
+      status: project.meetingSession?.status || "not-started",
+      rounds: project.discussionRound || project.meetingSession?.round || 0,
+      startedAt: project.meetingSession?.startedAt || null,
+      endedAt: project.meetingSession?.endedAt || null,
+      invocations: project.meetingSession?.usage?.invocations || 0
+    },
+    vote: project.proposalVote ? {
+      status: project.proposalVote.status,
+      passed: Boolean(project.proposalVote.passed),
+      yesVotes: project.proposalVote.yesVotes,
+      totalVotes: project.proposalVote.totalVotes,
+      requiredYes: project.proposalVote.requiredYes,
+      approvalPercent: project.proposalVote.approvalPercent,
+      votedAt: project.proposalVote.votedAt || null
+    } : null,
+    executionPlan: project.executionPlan ? {
+      status: project.executionPlan.status,
+      mode: project.executionPlan.mode,
+      modeLabel: project.executionPlan.modeLabel,
+      executorIds: (project.executionPlan.executors || []).map((item) => item.agentId),
+      submittedAt: project.executionPlan.submittedAt || null,
+      approvedAt: project.executionPlan.approvedAt || null
+    } : null,
+    history: (project.history || []).slice(-30).map((item) => ({
+      label: item.label,
+      detail: item.detail,
+      createdAt: item.createdAt
+    })),
+    meetingRecords: (project.messages || []).filter((item) => item.real || ["human", "system"].includes(item.sender)).slice(-30).map((item) => ({
+      sender: item.sender,
+      kind: item.kind,
+      createdAt: item.createdAt,
+      content: String(item.content || "").slice(0, 1_000)
+    }))
+  }).slice(0, 50_000);
   const contributionContext = contributions.length
     ? JSON.stringify(contributions.map((item) => ({
       member: item.agent.name,
@@ -3777,6 +3865,9 @@ async function buildImplementationPrompt(state, project, agent, role, contributi
     `实施步骤：${proposal?.steps?.join("；") || "未记录"}`,
     `验证步骤：${proposal?.verificationSteps?.join("；") || "未记录"}`,
     `失败退出条件：${proposal?.failureConditions?.join("；") || "未记录"}`,
+    "",
+    "平台在本次实施启动前冻结的项目证据（可作为平台内审计事实引用，但不得描述成外部独立验证；实施后的文件落盘、预览和最终验收仍不能提前声称完成）：",
+    platformEvidence,
     "",
     "其他实施成员已经提交的草案（如果有）：",
     contributionContext,
@@ -3854,7 +3945,7 @@ async function runControlledImplementation(projectId, runId, controller) {
     const rawContributions = await Promise.all(collaborators.map(async ({ agent, role }) => {
       try {
         const prompt = await buildImplementationPrompt(state, project, agent, role, []);
-        const result = await runRealAgentTurn({ state, project, agent, prompt, signal: controller.signal, freshThread: true });
+        const result = await runRealAgentTurn({ state, project, agent, prompt, signal: controller.signal, freshThread: true, timeoutMs: implementationTimeoutMs });
         const payload = normalizeImplementationResponse(extractJsonObject(result.text));
         if (!payload.summary || (!payload.artifacts.length && !payload.openIssues.length)) throw new Error("没有返回有效成果 JSON");
         return { agent, role, result, payload };
@@ -3878,7 +3969,7 @@ async function runControlledImplementation(projectId, runId, controller) {
     };
     await writeState(state);
     const leaderPrompt = await buildImplementationPrompt(state, project, leader.agent, leader.role, rawContributions);
-    const leaderResult = await runRealAgentTurn({ state, project, agent: leader.agent, prompt: leaderPrompt, signal: controller.signal, freshThread: true });
+    const leaderResult = await runRealAgentTurn({ state, project, agent: leader.agent, prompt: leaderPrompt, signal: controller.signal, freshThread: true, timeoutMs: implementationTimeoutMs });
     const finalPayload = normalizeImplementationResponse(extractJsonObject(leaderResult.text));
     if (!finalPayload.artifacts.length) throw new Error("实施负责人没有返回合法的最终成果文件");
     const artifacts = await persistImplementationArtifacts(project, finalPayload);
@@ -4686,6 +4777,7 @@ async function handleApi(req, res, url) {
       runId,
       startedAt: now(),
       updatedAt: now(),
+      timeoutMs: implementationTimeoutMs,
       error: "",
       artifacts: [],
       checks: [],
@@ -4723,11 +4815,13 @@ async function handleApi(req, res, url) {
     if (body.decision === "accept") {
       project.implementation.status = "accepted";
       project.implementation.acceptedAt = now();
+      project.implementation.updatedAt = now();
       project.implementation.acceptanceFeedback = String(body.feedback || "会长确认成果达到当前任务要求").trim().slice(0, 1_000);
       project.history.push({ id: uid("event"), label: "会长验收通过", detail: `${project.implementation.artifacts.length} 个成果文件正式归档`, createdAt: now() });
       project.messages.push(message("human", project.implementation.acceptanceFeedback, "human"));
     } else if (body.decision === "revise") {
       project.implementation.status = "revision-requested";
+      project.implementation.updatedAt = now();
       project.implementation.acceptanceFeedback = String(body.feedback || "成果需要修订后重新提交").trim().slice(0, 1_000);
       project.history.push({ id: uid("event"), label: "会长要求修订成果", detail: project.implementation.acceptanceFeedback, createdAt: now() });
       project.messages.push(message("human", project.implementation.acceptanceFeedback, "human"));

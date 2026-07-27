@@ -990,7 +990,7 @@ function renderResults(project) {
           <button class="primary-button" data-action="implementation-start">${status === "revision-requested" ? "确认重新实施" : "会长确认开始"}</button>
         </div>` : ""}
 
-      ${status === "running" ? `<div class="implementation-running"><span class="live-dot"></span><div><strong>批准成员正在生成成果</strong><small>页面会自动更新；会长可以随时终止真实调用。</small></div><button class="action-button danger" data-action="implementation-stop">停止实施</button></div>${workProgressHtml({ completed: implementationProgress.completedAgentIds?.length || 0, total: implementationProgress.total || project.executionPlan?.executors?.length || 0, stage: implementationProgress.stage || "准备真实实施", activeNames: (implementationProgress.activeAgentIds || []).map((id) => agentById(id).name).join("、"), startedAt: implementation.startedAt })}` : ""}
+      ${status === "running" ? `<div class="implementation-running"><span class="live-dot"></span><div><strong>批准成员正在生成成果</strong><small>页面会自动更新；本次最长等待 ${Math.ceil((implementation.timeoutMs || 600_000) / 60_000)} 分钟，会长可以随时终止真实调用。</small></div><button class="action-button danger" data-action="implementation-stop">停止实施</button></div>${workProgressHtml({ completed: implementationProgress.completedAgentIds?.length || 0, total: implementationProgress.total || project.executionPlan?.executors?.length || 0, stage: implementationProgress.stage || "准备真实实施", activeNames: (implementationProgress.activeAgentIds || []).map((id) => agentById(id).name).join("、"), startedAt: implementation.startedAt })}` : ""}
 
       ${artifacts.length ? `
         <section class="deliverable-section">
