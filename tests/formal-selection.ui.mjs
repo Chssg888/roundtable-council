@@ -1,35 +1,54 @@
 import assert from "node:assert/strict";
-import path from "node:path";
-import { launchBrowser } from "./playwright-env.mjs";
+import { withCouncil } from "./isolated-browser.mjs";
 
-const browser = await launchBrowser();
-const page = await browser.newPage({ viewport: { width: 1365, height: 900 } });
-const errors = [];
-page.on("pageerror", (error) => errors.push(error.message));
-page.on("console", (entry) => { if (entry.type() === "error") errors.push(entry.text()); });
-
-try {
-  await page.goto("http://127.0.0.1:4173/", { waitUntil: "networkidle" });
-  const openTasks = page.locator('[data-action="open-tasks"]');
-  if (await openTasks.count()) await openTasks.click();
-  const chooseMembers = page.locator('[data-action="choose-members"]');
-  if (await chooseMembers.count()) await chooseMembers.click();
-  await page.getByRole("heading", { name: "邀请谁参加这次会议？" }).waitFor();
-
-  const claudeCard = page.locator("[data-select-agent]", { hasText: "我的 Claude Code" });
-  await claudeCard.click();
-  await page.getByRole("heading", { name: "发现、登记并验证本地 Agent" }).waitFor();
-  const evidenceGrid = page.locator(".executor-connection-grid");
-  assert.match(await evidenceGrid.innerText(), /Claude Code/);
-  assert.match(await evidenceGrid.innerText(), /OpenAI Codex/);
-  assert.equal(await evidenceGrid.locator(".executor-connection-card").count(), 2, "正式设备清单应只显示实际发现的两类 Agent");
-  assert.doesNotMatch(await evidenceGrid.innerText(), /OpenClaw|Hermes Agent/, "未发现的支持类型不应伪装成本机结果卡");
-  assert.match(await page.locator(".tools-view").innerText(), /OpenClaw[\s\S]*Hermes Agent/);
+await withCouncil(async ({ page, open, action, screenshot, post, stateNow, url }) => {
+  const add = name => post("agents/import", { sourceType:"codex", profile:{name, instructions:"核对 " + name + " 的目标"} });
+  for (let i = 1; i <= 13; i++) await add("席" + i);
+  await post("agents/import",{sourceType:"claude-code",profile:{name:"未接入的员工",instructions:"核对风险"}});
+  await post("executors/codex/live-check",{confirmed:true});
+  const project = (await post("projects",{title:"大组讨论",brief:"由各席提议"})).projects[0];
+  await open();
+  await action("open-tasks").click();
+  await page.locator(".agenda-row").click();
+  await page.locator('[data-index="9"]').click();
+  const members = page.locator("button[data-select-agent]");
+  await members.first().click();
+  await members.last().click();
+  await page.locator(".tools-view").waitFor();
+  const evidence = page.locator(".executor-connection-grid");
+  assert.match(await evidence.innerText(), /Claude Code/);
+  assert.match(await evidence.innerText(), /OpenAI Codex/);
+  assert.equal(await evidence.locator(".executor-connection-card").count(),2);
+  assert.doesNotMatch(await evidence.innerText(), /OpenClaw|Hermes Agent/);
   assert.match(await page.locator(".manual-path-section").innerText(), /程序、快捷方式或命令名/);
-  assert.equal(await page.locator("#manual-executor-path").isVisible(), true);
-  assert.deepEqual(errors, []);
-  await page.screenshot({ path: path.resolve("tests", "tmp", "formal-executor-entry.png"), fullPage: true });
-  console.log("PASS formal selection and executor entry UI");
-} finally {
-  await browser.close();
-}
+  await action("resume-room").click();
+  await open();
+  await action("open-tasks").click();
+  await page.locator(".agenda-row").click();
+  assert.equal(await page.locator('.seat.occupied[data-index="9"]').innerText(),"席1");
+  for(let i = 1; i < 13; i++) await members.nth(i).click();
+  assert.equal(await page.locator(".round-table .seat.occupied").count(),12);
+  assert.equal(await page.locator(".extra-seats .seat").count(),1);
+  await page.locator(".extra-seats .seat").click();
+  assert.equal(await page.locator("#chair-select option:checked").innerText(),"席13");
+  await members.nth(1).click();
+  await members.nth(1).click();
+  await screenshot("seats");
+  const ids = (await stateNow()).agents.slice(0,13).map(a => a.id);
+  const bad = await page.request.post(url + "/api/projects/" + project.id + "/assemble", {
+    data: {agentIds:ids, chairId:ids[0], seatOrder:[...ids,ids[0]]}
+  });
+  assert.equal(bad.status(),400);
+  await action("create-group").click();
+  await action("meeting-start").waitFor();
+  const saved = (await stateNow()).projects[0];
+  assert.equal(saved.participants.length,13);
+  assert.equal(saved.meetingChairId,ids.at(-1));
+  assert.equal(saved.seatOrder[9],ids[0]);
+  await page.locator("#invite-agent-button").click();
+  await members.first().click();
+  await action("cancel-seating").click();
+  await action("meeting-start").waitFor();
+  assert.equal(await page.locator("#roster-count").innerText(),"13");
+  console.log("PASS formal seating, interrupted selection, reload, 13 seats, invalid order and cancel");
+}, { registered:true });

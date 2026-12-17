@@ -97,6 +97,7 @@ try {
   await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "networkidle" });
 
   await page.locator('[data-action="open-tasks"]').click();
+  await page.locator(".agenda-row").first().click();
   await page.locator('[data-tab="results"]').click();
   await page.getByRole("heading", { name: "任务成果中心", exact: true }).waitFor();
   const resultsText = await page.locator(".results-view").innerText();
@@ -120,8 +121,8 @@ try {
   assert.doesNotMatch(await page.locator("#task-flow-note").innerText(), /严格超过八成/);
   await page.keyboard.press("Escape");
 
-  await page.locator('[data-section="employees"]').click();
-  await page.locator(".directory-view h2").waitFor();
+  await page.locator('.masthead [data-section="employees"]').click();
+  await page.locator(".directory-view h1").waitFor();
   await page.locator(".employee-record summary").click();
   const recordText = await page.locator(".employee-record").innerText();
   assert.match(recordText, /成果中心界面验收/);

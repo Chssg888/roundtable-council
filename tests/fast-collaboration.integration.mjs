@@ -90,9 +90,10 @@ try {
   const projectId = state.activeProjectId;
   state = await api(`/api/projects/${projectId}/assemble`, {
     method: "POST",
-    body: JSON.stringify({ agentIds: agents.map((agent) => agent.id) })
+    body: JSON.stringify({ agentIds: agents.map((agent) => agent.id), chairId: agents[1].id })
   });
   assert.equal(state.projects[0].collaborationMode, "fast");
+  assert.equal(state.projects[0].meetingChairId, agents[1].id);
 
   await api(`/api/projects/${projectId}/quick-start`, {
     method: "POST",
@@ -141,12 +142,35 @@ try {
   assert.ok(project.implementation.memberReports.every((item) => item.evidenceSource === "real-executor-response"));
   const promptLog = await readFile(promptLogPath, "utf8");
   assert.match(promptLog, /圆桌会议平台当前项目状态与审计记录/);
+  assert.match(promptLog, /会长最近补充的要求，请在方案中逐项回应。\s*请缩小成果范围后重新协作。/);
   assert.match(promptLog, /"status":"chair-approved"/);
   assert.ok(project.implementation.checks.every((item) => ["passed", "failed", "unknown"].includes(item.status)));
 
+  const originalRun = project.implementation.runId;
+  const post = (action, body) => fetch(`http://127.0.0.1:${port}/api/projects/${projectId}/${action}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+  });
+  assert.equal((await post("implementation-start", { authorized: true })).status, 409);
+  assert.equal((await post("acceptance", { decision: "revise", feedback: "请在末尾增加实施检查清单。" })).status, 200);
+  assert.equal((await post("implementation-start", { authorized: true })).status, 202);
+  state = await waitFor(next => next.projects.find(item => item.id === projectId)?.implementation?.status === "awaiting-acceptance");
+  const revised = state.projects.find(item => item.id === projectId).implementation;
+  assert.equal(revised.versions[0].id, originalRun);
+  assert.notEqual(revised.artifacts[0].folder, revised.versions[0].artifacts[0].folder);
+  assert.match(await readFile(promptLogPath, "utf8"), /会长对上版交付的修订要求：请在末尾增加实施检查清单/);
+  const artifactUrl = `http://127.0.0.1:${port}/api/projects/${projectId}/artifacts/deliverable.md`;
+  assert.equal((await fetch(artifactUrl + "?version=" + originalRun)).status, 200);
+  assert.equal((await post("acceptance", { decision: "accept", runId: originalRun })).status, 409);
+  const currentFile = path.join(runRoot, "workspaces", projectId, "deliverables", revised.runId, "deliverable.md");
+  const content = await readFile(currentFile);
+  await writeFile(currentFile, "changed");
+  assert.equal((await fetch(artifactUrl)).status, 409);
+  assert.equal((await post("acceptance", { decision: "accept" })).status, 409);
+  await writeFile(currentFile, content);
+
   state = await api(`/api/projects/${projectId}/acceptance`, {
     method: "POST",
-    body: JSON.stringify({ decision: "accept", feedback: "会长已阅读成果并验收。" })
+    body: JSON.stringify({ decision: "accept", runId: revised.runId, feedback: "会长已阅读成果并验收。" })
   });
   project = state.projects.find((item) => item.id === projectId);
   assert.equal(project.implementation.status, "accepted");

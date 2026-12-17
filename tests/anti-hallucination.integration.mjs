@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { copyFile, mkdir, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, writeFile, readFile } from "node:fs/promises";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -15,7 +15,7 @@ await mkdir(binDir, { recursive: true });
 await mkdir(internalDir, { recursive: true });
 await copyFile(path.join(root, "tests", "fake-codex.mjs"), path.join(binDir, "fake-codex.mjs"));
 const quote = (value) => `"${String(value).replaceAll('"', '""')}"`;
-await writeFile(path.join(binDir, "codex.cmd"), `@echo off\r\n${quote(node)} "%~dp0fake-codex.mjs" %*\r\n`, "ascii");
+await writeFile(path.join(binDir, "codex.cmd"), `@echo off\r\necho started>>"%~dp0launches.txt"\r\n${quote(node)} "%~dp0fake-codex.mjs" %*\r\n`, "ascii");
 await writeFile(path.join(binDir, "opencode.cmd"), "@echo off\r\necho OpenCode test\r\n", "ascii");
 await writeFile(path.join(internalDir, "codex.exe"), "not an executor", "utf8");
 
@@ -76,8 +76,13 @@ try {
     method: "POST",
     body: JSON.stringify({ inputPath: path.join(binDir, "opencode.cmd"), adapterHint: "codex" })
   });
-  assert.equal(wrongProgram.response.status, 400);
-  assert.match(wrongProgram.payload.error, /启动检测未通过/);
+  assert.equal(wrongProgram.response.status, 200, "仅查看路径不能启动候选程序");
+  const refused = await request("/api/executors/connect", {
+    method: "POST",
+    body: JSON.stringify({ scanToken: wrongProgram.payload.candidate.scanToken, adapter: "codex", confirmed: true })
+  });
+  assert.equal(refused.response.status, 409);
+  assert.match(refused.payload.error, /启动检测未通过/);
 
   state = await api("/api/agents/import", {
     method: "POST",
@@ -97,7 +102,13 @@ try {
   const codex = flattened.find((item) => item.suggestedAdapter === "codex" && item.executable.endsWith("codex.cmd"));
   const opencode = flattened.find((item) => item.suggestedAdapter === "opencode");
   assert.ok(codex?.connectable);
-  assert.ok(flattened.filter((item) => item.connectable).every((item) => /启动检测通过/.test(item.evidence)), "只有通过真实启动检测的程序线索才能显示为可登记");
+  assert.match(codex.evidence, /登记时检测版本/);
+  await api("/api/executors/scan", { method: "POST", body: "{}" });
+  await api("/api/executors/inspect-path", {
+    method: "POST", body: JSON.stringify({ inputPath: codex.executable })
+  });
+  const marker = path.join(binDir, "launches.txt");
+  await assert.rejects(readFile(marker), { code: "ENOENT" }, "扫描和路径检查均不得启动程序");
   assert.ok(opencode, "深度扫描应识别更多本地 Agent 线索");
   assert.equal(opencode.supported, false);
   assert.equal(opencode.connectable, false, "没有适配器的发现结果不得冒充可接入");
@@ -107,6 +118,7 @@ try {
     method: "POST",
     body: JSON.stringify({ scanToken: codex.scanToken, adapter: "codex", confirmed: true })
   });
+  assert.equal((await readFile(marker, "utf8")).trim(), "started", "确认登记后只启动一次版本检查");
   assert.equal(registered.executors.codex.registered, true);
   assert.equal(registered.executors.codex.available, false, "程序存在和版本匹配仍不得冒充真实接入");
   assert.equal(registered.state.agents.find((item) => item.id === agent.id).availability, "程序已登记，待验证");

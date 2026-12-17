@@ -3,65 +3,39 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#090d21" />
+    <meta name="theme-color" content="#0c1015" />
+    <link rel="preload" as="image" href="/roundtable-hall.png" />
     <title>圆桌会议 · AI 成员协作</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/council.css" />
   </head>
-  <body>
-    <div class="app-shell">
-      <aside class="sidebar">
-        <div class="brand">
-          <div class="brand-mark" aria-label="狮心星穹圆桌">♌</div>
-          <div>
-            <strong>圆桌会议</strong>
-            <span>AI Member Council</span>
-          </div>
-        </div>
-
-        <button class="new-task-button" id="new-task-button">
-          <span>＋</span>
-          提出新任务
+  <body data-view="home">
+    <header class="masthead">
+      <nav aria-label="主导航">
+        <button class="brand" data-section="home" aria-label="返回首页">
+          <img class="brand-mark" src="/favicon.svg" width="35" height="35" alt="" />
+          <span>圆桌会议</span>
         </button>
-
-        <nav class="primary-nav" aria-label="主导航">
-          <button class="nav-item active" data-section="meeting">
-            <span class="nav-icon">◫</span>
-            圆桌与任务
-            <span class="nav-count" id="project-count">0</span>
-          </button>
-          <button class="nav-item" data-section="employees">
-            <span class="nav-icon">◎</span>
-            员工名册
-            <span class="nav-count" id="agent-count">0</span>
-          </button>
-        </nav>
-
-        <div class="sidebar-section">
-          <div class="section-label">会议议题</div>
-          <div id="project-list" class="project-list"></div>
+        <div class="folio-nav">
+          <button data-section="employees">全部员工</button>
+          <button data-section="tasks">会议任务</button>
+          <button data-section="tools">接入设置</button>
         </div>
-
-        <div class="sidebar-footer">
-          <div class="human-avatar">会</div>
-          <div>
-            <strong>会长</strong>
-            <span><i></i> 本机服务运行中</span>
-          </div>
-          <button aria-label="设置">•••</button>
-        </div>
-      </aside>
-
+        <button class="mast-action" id="new-task-button">＋ 发起会议</button>
+      </nav>
+    </header>
+    <div class="app-shell">
       <main class="main-panel">
         <header class="project-header">
           <div>
-            <div class="eyebrow"><span class="live-dot"></span> 当前议题</div>
+            <button class="crumb" data-section="tasks">‹ 会议任务</button>
             <h1 id="project-title">载入中…</h1>
           </div>
           <div class="header-actions">
-            <button class="ghost-button" id="invite-agent-button">＋ 添加员工</button>
+            <button class="ghost-button" id="invite-agent-button">调整参会名单</button>
             <button class="danger-ghost-button" id="delete-project-button">删除任务</button>
-            <button class="icon-button" id="project-info-button" aria-label="项目信息">i</button>
+            <button class="ghost-button" id="project-info-button" title="下载本地 Markdown 文件">导出纪要</button>
           </div>
         </header>
 
@@ -86,17 +60,16 @@
         </div>
 
         <section class="content-view" id="content-view">
-          <div class="loading-card">正在召集成员…</div>
+          <div class="loading-card">正在打开圆桌大厅…</div>
         </section>
 
         <form class="composer" id="message-form">
           <div class="composer-avatar">会</div>
           <div class="composer-box">
-            <textarea id="message-input" rows="1" placeholder="会长发言，或 @某位成员…"></textarea>
+            <textarea id="message-input" rows="1" placeholder="补充会长意见，Shift + Enter 换行…"></textarea>
             <div class="composer-tools">
               <div>
-                <button type="button" aria-label="添加附件">⌕</button>
-                <button type="button" aria-label="引用任务">#</button>
+                <button type="button" id="quote-brief" title="插入当前任务目标">引用目标</button>
               </div>
               <button class="send-button" type="submit">发送 <span>↵</span></button>
             </div>
@@ -106,107 +79,114 @@
 
       <aside class="context-panel">
         <section class="context-section">
-          <div class="context-heading">
-            <div>
-              <span class="eyebrow">会议流程</span>
-              <h2>圆桌阶段</h2>
-            </div>
-            <span class="room-status">受控</span>
-          </div>
-          <div class="room-stack" id="room-stack"></div>
-        </section>
-
-        <section class="context-section">
-          <div class="context-heading compact">
-            <h2>在场成员</h2>
-            <button id="add-agent-mini">＋</button>
-          </div>
+          <div class="context-heading"><h2>参会名单</h2><span id="roster-count"></span></div>
           <div id="agent-roster" class="agent-roster"></div>
         </section>
-
+        <section class="context-section">
+          <div class="context-heading"><h2>会议进度</h2></div>
+          <div class="room-stack" id="room-stack"></div>
+        </section>
         <section class="context-section gate-section" id="gate-section"></section>
       </aside>
     </div>
 
     <nav class="mobile-nav" id="mobile-nav" aria-label="手机端主导航">
-      <button data-mobile-section="meeting"><span>圆</span><small>任务</small></button>
-      <button data-mobile-section="employees"><span>员</span><small>员工</small></button>
-      <button data-mobile-section="tools"><span>接</span><small>接线</small></button>
-      <button data-mobile-action="new-task"><span>＋</span><small>新任务</small></button>
+      <button data-section="home">首页</button>
+      <button data-section="employees">全部员工</button>
+      <button data-section="tasks">会议任务</button>
+      <button data-section="tools">接入设置</button>
     </nav>
 
-    <dialog id="new-task-dialog" class="modal">
+    <dialog id="new-task-dialog" class="modal" aria-labelledby="meeting-form-heading">
       <form method="dialog" id="new-task-form">
         <div class="modal-head">
           <div>
-            <span class="eyebrow">会长任务入口</span>
-            <h2>提出一个新任务</h2>
+            <span class="eyebrow">议题 · 第一步</span>
+            <h2 id="meeting-form-heading">发起会议</h2>
           </div>
           <button class="modal-close" type="button" data-close-dialog aria-label="关闭">×</button>
         </div>
         <label>
           任务名称
-          <input name="title" required placeholder="例如：设计并上线新的客户门户" />
+          <input name="title" required maxlength="150" placeholder="例如，制定客户门户改版方案" />
         </label>
         <label>
           任务目标
-          <textarea name="brief" required rows="5" placeholder="只描述你希望最终实现什么。角色与分工交给 Agent 讨论决定。"></textarea>
+          <textarea name="brief" required maxlength="12000" rows="3" placeholder="这次会议需要解决什么问题？"></textarea>
         </label>
         <fieldset class="task-mode-picker">
           <legend>协作方式</legend>
           <label class="task-mode-option">
             <input type="radio" name="collaborationMode" value="formal" checked />
-            <span><strong>正式圆桌</strong><small>独立想法、异议反驳、超过八成表决、组队和会长审批</small></span>
+            <span><strong>正式圆桌</strong><small>独立发言、辩论、表决</small></span>
           </label>
           <label class="task-mode-option">
             <input type="radio" name="collaborationMode" value="fast" />
-            <span><strong>快速协作</strong><small>成员一次建议，议长同时形成方案与分工，再由会长直接审批</small></span>
+            <span><strong>快速协作</strong><small>每人提一次建议，议长汇总</small></span>
           </label>
         </fieldset>
         <label>
           期望交付物
-          <input name="deliverable" placeholder="例如：可运行产品、测试报告、部署说明" />
+          <input name="deliverable" maxlength="1000" placeholder="例如，需求文档、测试清单、部署说明" />
         </label>
-        <label>
-          怎么算完成 <small>（建议填写）</small>
-          <textarea name="successCriteria" rows="3" placeholder="每行一条，例如：核心流程可在 3 分钟内完成；测试全部通过；失败后可恢复"></textarea>
-        </label>
-        <label>
-          限制条件
-          <input name="constraints" placeholder="用逗号分隔，例如：本地优先，关键操作需审批" />
-        </label>
-        <div class="modal-note" id="task-flow-note">提出后先选择参会成员。成员完成思想碰撞与严格超过八成的真实表决后，系统会自动完成执行组队并上报会长；只有会长批准并再次确认后才会开始受控实施。</div>
+        <details id="task-details">
+          <summary>成功标准与限制条件（选填）</summary>
+          <label>
+            怎么算完成 <small>（建议填写）</small>
+            <textarea name="successCriteria" rows="3" placeholder="每行一条，最多 10 条。例如，列出各阶段负责人和验收办法"></textarea>
+          </label>
+          <label>
+            限制条件
+            <input name="constraints" placeholder="用逗号分隔，例如：本地优先，关键操作需审批" />
+          </label>
+        </details>
+        <div class="modal-note" id="task-flow-note"></div>
         <div class="modal-actions">
           <button class="secondary-button" type="button" data-close-dialog>取消</button>
-          <button class="primary-button" value="default" type="submit">提出任务并选人</button>
+          <button class="primary-button" value="default" type="submit">下一步，选择员工 →</button>
         </div>
       </form>
     </dialog>
 
-    <dialog id="agent-dialog" class="modal compact-modal">
-      <form method="dialog" id="agent-form">
-        <div class="modal-head">
-          <div>
-            <span class="eyebrow">员工名册</span>
-            <h2>添加你的专属员工</h2>
-            <p class="modal-subtitle">选择一种方式即可。这里只加入员工配置，不会自动启动程序或授予权限。</p>
-          </div>
-          <button class="modal-close" type="button" data-close-dialog aria-label="关闭">×</button>
+    <dialog id="agent-dialog" class="modal compact-modal" aria-labelledby="staff-form-heading" data-method="create">
+      <div class="modal-head">
+        <div><span class="eyebrow">全部员工</span><h2 id="staff-form-heading">添加新员工</h2></div>
+        <button class="modal-close" type="button" data-close-dialog aria-label="关闭">×</button>
+      </div>
+      <div class="import-methods" role="group" aria-label="添加方式">
+        <button type="button" data-method="create" aria-pressed="true">手动新建</button>
+        <button type="button" data-method="scan" aria-pressed="false">查找本机</button>
+        <button type="button" data-method="file" aria-pressed="false">导入配置</button>
+      </div>
+      <form id="profile-form">
+        <label>员工姓名<input name="name" placeholder="例如，林舟" maxlength="48" required autocomplete="off" /></label>
+        <label>职责与工作要求<textarea rows="5" name="instructions" maxlength="4000" placeholder="例如，负责审核方案，逐条核对证据、成本和风险。" required></textarea></label>
+        <label>使用的本机程序
+          <select name="sourceType">
+            <option value="codex">Codex</option>
+            <option value="claude-code">Claude Code</option>
+            <option value="openclaw">OpenClaw（仅参会）</option>
+            <option value="hermes">Hermes Agent（仅参会）</option>
+          </select>
+        </label>
+        <p class="modal-note" id="profile-status"></p>
+        <div class="modal-actions">
+          <button class="secondary-button" type="button" data-close-dialog>取消</button>
+          <button type="submit" class="primary-button">加入全部员工</button>
         </div>
-
-        <div class="import-choice-note"><strong>不确定配置在哪里？</strong><span>直接使用自动查找，这是最适合新用户的方式。</span></div>
-
+      </form>
+      <form method="dialog" id="agent-form">
         <section class="import-board auto-import-board">
           <div class="import-board-head">
             <span>1</span>
-            <div><strong>自动查找 <b class="recommended-badge">推荐</b></strong><small>不知道文件放在哪里时，使用这个方式</small></div>
+            <div><strong>自动查找 <b class="recommended-badge">推荐</b></strong><small>查找本机已有的员工配置</small></div>
           </div>
           <button class="scan-agent-button" type="button" id="scan-codex-button">
             <span class="scan-icon">⌕</span>
-            <span><strong>自动查找这台电脑</strong><small>查找已调教的员工配置，并核对相关程序线索</small></span>
+            <span><strong>扫描本机</strong><small>分别查找配置文件和可用程序的线索</small></span>
             <b>开始查找</b>
           </button>
-          <div class="scan-safety-line"><span>✓</span>只读取配置线索，不会启动、登录或授权任何 Agent</div>
+          <div class="scan-safety-line">只读取匹配的配置和程序线索，扫描时不会启动候选程序。</div>
           <details class="scan-folder-options">
             <summary>高级：补充查找文件夹</summary>
             <label class="scan-path-label">
@@ -220,7 +200,7 @@
         <section class="import-board manual-import-board">
           <div class="import-board-head">
             <span>2</span>
-            <div><strong>从文件导入</strong><small>你已经知道配置文件在哪里时使用</small></div>
+            <div><strong>从文件导入</strong><small>已有配置文件或文本时使用</small></div>
           </div>
           <label class="file-drop" for="agent-config-file">
             <input id="agent-config-file" type="file" accept=".toml,.md,.json,.yaml,.yml,.txt" />
@@ -258,7 +238,7 @@
       </form>
     </dialog>
 
-    <div class="toast" id="toast" role="status"></div>
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
     <script type="module" src="/app.js"></script>
   </body>
 </html>

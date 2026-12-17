@@ -1,8 +1,22 @@
+import { saveMinutes } from "./minutes.js";
+
+import { landing, emblem, roundTable } from "./hall.js";
+
 const app = {
+  seating: new Map(),
+  seats: [],
+  memberQuery: "",
+  returnProjectId: null,
+  viewProjectId: null,
+  search: "",
+  messageDrafts: new Map(),
+  feedbackDrafts: new Map(),
   state: null,
   activeTab: "discussion",
   activeSection: "home",
   selectedAgents: new Set(),
+  chairId: null,
+  pendingSelection: null,
   scanResults: [],
   scanReport: null,
   busy: false,
@@ -24,9 +38,6 @@ const app = {
 
 const elements = {
   projectTitle: document.querySelector("#project-title"),
-  projectList: document.querySelector("#project-list"),
-  projectCount: document.querySelector("#project-count"),
-  agentCount: document.querySelector("#agent-count"),
   phaseTrack: document.querySelector("#phase-track"),
   contentView: document.querySelector("#content-view"),
   discussionCount: document.querySelector("#discussion-count"),
@@ -54,7 +65,7 @@ const phaseLabels = {
   voting: "方案表决",
   staffing: "执行组队",
   chair_review: "会长审批",
-  execution: "已批准 · 待实施接线"
+  execution: "实施与验收"
 };
 
 function phaseOrderFor(project) {
@@ -103,7 +114,8 @@ function escapeHtml(value = "") {
 
 function currentProject() {
   if (!app.state) return null;
-  return app.state.projects.find((project) => project.id === app.state.activeProjectId) || app.state.projects[0];
+  return app.state.projects.find(p => p.id === app.viewProjectId)
+    || app.state.projects.find(p => p.id === app.state.activeProjectId) || app.state.projects[0];
 }
 
 function proposalItems(proposal, key) {
@@ -235,6 +247,7 @@ async function api(path, options = {}) {
 }
 
 function showToast(text) {
+  (document.querySelector("dialog[open]") || document.body).append(elements.toast);
   elements.toast.textContent = text;
   elements.toast.classList.add("show");
   clearTimeout(showToast.timer);
@@ -268,12 +281,6 @@ function executorCandidateByToken(scanToken) {
     .find((item) => item.scanToken === scanToken);
 }
 
-async function refreshExecutorStatus() {
-  const payload = await api("/api/executors");
-  adoptExecutorPayload(payload);
-  return app.executors;
-}
-
 function adoptExecutorPayload(payload, { forceInventory = false } = {}) {
   app.executors = payload;
   if (Array.isArray(payload?.supportedTypes)) app.executorSupportedTypes = payload.supportedTypes;
@@ -285,7 +292,7 @@ function adoptExecutorPayload(payload, { forceInventory = false } = {}) {
 }
 
 function executorRegistrationButton(item, label = "登记这个程序", className = "text-button") {
-  if (!item?.connectable) return "";
+  if (!item?.connectable || item.confidence === "possible") return "";
   if (item.present === false) return '<span class="executor-coming">路径已失效 · 请重新扫描</span>';
   if (item.scanToken) {
     return `<button class="${className}" data-action="confirm-executor" data-scan-token="${escapeHtml(item.scanToken)}">${escapeHtml(label)}</button>`;
@@ -396,37 +403,21 @@ function parseScanRoots(value) {
 function adoptImportedAgent(previousIds, nextState) {
   app.state = nextState;
   const created = app.state.agents.find((agent) => agent.imported && !previousIds.has(agent.id));
-  if (created && app.activeSection === "assemble") app.selectedAgents.add(created.id);
   return created;
 }
 
 function avatar(agent, className = "agent-avatar") {
-  return `<div class="${className}" style="background:${agent.color}">${escapeHtml(agent.initials)}</div>`;
-}
-
-function renderProjectList() {
-  elements.projectCount.textContent = app.state.projects.length;
-  elements.agentCount.textContent = app.state.agents.filter((agent) => agent.imported).length;
-  elements.projectList.innerHTML = app.state.projects
-    .map((project) => `
-      <button class="project-item ${project.id === app.state.activeProjectId ? "active" : ""}" data-project-id="${project.id}">
-        <span class="project-dot"></span>
-        <span>
-          <strong>${escapeHtml(project.title)}</strong>
-          <small>${escapeHtml(phaseLabels[project.phase] || project.phase)}</small>
-        </span>
-      </button>
-    `)
-    .join("");
+  return `<div class="${className}" aria-hidden="true">${escapeHtml(agent.initials)}</div>`;
 }
 
 function renderPhaseTrack(project) {
   const order = phaseOrderFor(project);
-  const currentIndex = order.indexOf(project.phase);
+  const activePhase = project.proposalVote?.status === "running" ? "voting" : project.executionPlan?.status === "running" ? "staffing" : project.phase;
+  const currentIndex = order.indexOf(activePhase);
   elements.phaseTrack.innerHTML = order
     .map((phase, index) => {
       const status = index < currentIndex ? "done" : index === currentIndex ? "current" : "";
-      const label = project.collaborationMode === "fast" && phase === "deliberation" ? "快速协作" : phaseLabels[phase];
+      const label = project.collaborationMode === "fast" && phase === "deliberation" ? "快速协作" : phase === "execution" && phase === project.phase ? projectStatus(project) : phaseLabels[phase];
       return `<div class="phase-step ${status}"><span>${index < currentIndex ? "✓" : index + 1}</span><b>${label}</b></div>`;
     })
     .join("");
@@ -468,6 +459,7 @@ function renderRoster() {
   const project = currentProject();
   const participantIds = project?.participants?.length ? project.participants : [];
   const visibleAgents = participantIds.map((id) => app.state.agents.find((agent) => agent.id === id)).filter(Boolean);
+  document.querySelector("#roster-count").textContent = visibleAgents.length;
   elements.agentRoster.innerHTML = visibleAgents
     .map((agent) => {
       const verified = executorConnection(agent).available;
@@ -484,85 +476,192 @@ function renderRoster() {
     .join("");
 }
 
+function projectStatus(project) {
+  if (project.phase === "execution") return implementationStatusLabel(project.implementation?.status || "awaiting-start");
+  if (project.phase === "chair_review") return "待会长审批";
+  if (project.executionPlan?.status === "error") return "组队暂停";
+  if (project.proposalVote?.status === "running") return "正在表决";
+  if (project.proposalVote?.status === "error") return "表决暂停";
+  if (project.proposalVote?.status === "rejected") return "待重新讨论";
+  if (project.phase === "voting") return "执行组队";
+  if (project.meetingSession?.status === "error") return "讨论暂停";
+  if (project.meetingSession?.status === "running") return "讨论中";
+  if (project.meetingSession?.status === "active") return "本轮待确认";
+  if (project.candidateProposal && !project.proposalVote) return "待表决";
+  if (project.phase === "deliberation") return "等待开会";
+  return phaseLabels[project.phase] || "待处理";
+}
+
+function drawTaskList() {
+  const panel = document.querySelector("#home-tasks");
+  if (!panel) return;
+  const query = app.search.trim().toLowerCase();
+  const matches = app.state.projects.filter(p => [p.title, p.brief, p.deliverable].some(t => t?.toLowerCase().includes(query)));
+  panel.innerHTML = matches.map(p => `
+    <button class="agenda-row" data-action="open-project" data-id="${escapeHtml(p.id)}">
+      <span class="agenda-mode">${p.collaborationMode === "fast" ? "快速协作" : "正式圆桌"}</span>
+      <span class="agenda-copy"><strong>${escapeHtml(p.title)}</strong><small>${escapeHtml(p.brief)}</small></span>
+      <span class="agenda-status">${p.phase === "briefing" ? "选择参会员工" : projectStatus(p)}</span>
+      <span aria-hidden="true">↗</span>
+    </button>`).join("") || '<p class="no-match">没有找到匹配的任务，试试其他关键词。</p>';
+}
+
 function renderLanding() {
-  const projectCount = app.state?.projects?.length || 0;
-  elements.contentView.innerHTML = `
-    <section class="launch-page">
-      <div class="launch-brand"><span>圆</span><strong>圆桌会议</strong></div>
-      <div class="launch-copy">
-        <span class="eyebrow">Your own AI workforce</span>
-        <h1>添加你的专属员工，<br>来为你完成任务。</h1>
-        <p>会长发布目标并选择成员。小任务可以快速协作，复杂任务进入正式圆桌；方案获批后，员工在独立任务目录中生成成果并等待你验收。</p>
-        <div class="launch-actions">
-          <button class="launch-button" data-action="new-task">提出新任务 <span>→</span></button>
-          ${projectCount ? `<button class="existing-tasks-button" data-action="open-tasks"><span>▦</span> 查看已有任务 <b>${projectCount}</b></button>` : ""}
-        </div>
-        <small>成果生成受任务目录隔离；任意终端、网络、外部消息和生产部署仍不开放</small>
-      </div>
-    </section>
-  `;
+  elements.contentView.innerHTML = landing();
+}
+
+function renderTasks() {
+  const count = app.state.projects.length;
+  elements.contentView.innerHTML = `<section class="tasks-page folio">
+    <div class="view-intro">
+      <div><div class="eyebrow">The agenda</div><h1>会议任务</h1></div>
+      <button class="primary-button" data-action="new-task">＋ 发起会议</button>
+    </div>
+    ${count ? `<div class="list-toolbar"><span>共 ${count} 项会议</span>
+      <input type="search" id="task-search" aria-label="搜索会议" placeholder="搜索会议名称、目标或交付物" value="${escapeHtml(app.search)}">
+    </div><div id="home-tasks"></div>` :
+      `<div class="empty-hall">${emblem("scroll")}<h2>还没有会议任务</h2><p>先写下要解决的问题，再进入会议选择参会员工。</p></div>`}
+  </section>`;
+  if (count) drawTaskList();
+}
+
+function canAssemble(project) {
+  return ["briefing","deliberation"].includes(project.phase)
+    && !["running","active"].includes(project.meetingSession?.status)
+    && project.proposalVote?.status !== "running";
+}
+
+function readSeating(project) {
+  const cached = app.seating.get(project.id);
+  if (cached) return cached;
+  if (project.phase !== "briefing") return null;
+  try {
+    const draft = JSON.parse(sessionStorage.getItem("council-seats/" + project.id));
+    if (!Array.isArray(draft?.seats)) return null;
+    const ids = draft.seats.filter(Boolean);
+    const allowed = new Set(app.state.agents.filter(a => a.imported).map(a => a.id));
+    if (ids.length !== new Set(ids).size || ids.some(id => !allowed.has(id))
+        || draft.seats.length > allowed.size + 12) return null;
+    return draft;
+  } catch { return null; }
+}
+
+function saveSeating(project, draft) {
+  if (draft) app.seating.set(project.id, draft);
+  else app.seating.delete(project.id);
+  // Session storage holds only IDs. A disabled storage API must not prevent a meeting.
+  try {
+    const key = "council-seats/" + project.id;
+    if (draft && project.phase === "briefing") sessionStorage.setItem(key, JSON.stringify(draft));
+    else sessionStorage.removeItem(key);
+  } catch {}
+}
+
+function enterAssembly(project) {
+  const draft = readSeating(project);
+  app.state.activeProjectId = project.id;
+  app.viewProjectId = null;
+  app.activeSection = "assemble";
+  app.activeTab = "discussion";
+  app.seats = draft?.seats.slice() || [...(project.seatOrder || project.participants || [])];
+  app.selectedAgents = new Set(app.seats.filter(Boolean));
+  app.chairId = draft?.chairId || project.meetingChairId || null;
+  app.pendingSelection = null;
+  app.targetSeat = null;
+  app.memberQuery = "";
+  app.returnProjectId = null;
+  render();
+}
+
+function addToTable(id) {
+  const vacant = app.targetSeat ?? app.seats.findIndex(slot => !slot);
+  app.seats[vacant < 0 ? app.seats.length : vacant] = id;
+  app.selectedAgents.add(id);
+  app.targetSeat = null;
+}
+
+function drawSeats() {
+  const selected = [...app.selectedAgents].map(agentById);
+  const fast = currentProject().collaborationMode === "fast";
+  const count = selected.length;
+  const ready = count && selected.every(agent => executorConnection(agent).available);
+  if (!app.selectedAgents.has(app.chairId)) app.chairId = selected[0]?.id || null;
+  saveSeating(currentProject(), { seats: app.seats.slice(), chairId: app.chairId });
+  document.querySelector("#seats").innerHTML = roundTable(app.seats.map(id => id && agentById(id)), app.chairId, app.targetSeat, escapeHtml);
+  document.querySelector("#seat-caption").textContent = app.targetSeat !== null
+    ? "已选中空席，请从名册中选择员工" : count ? "点击已入席的员工，可指定议长" : "从名册点选员工，或先指定空席";
+  document.querySelector("#member-count").textContent = `已选 ${count} 人`;
+  const select = document.querySelector("#chair-select");
+  select.disabled = !count;
+  select.innerHTML = selected.map(agent => `<option value="${escapeHtml(agent.id)}" ${agent.id === app.chairId ? "selected" : ""}>${escapeHtml(agent.name)}</option>`).join("") || "<option>请先选择员工</option>";
+  const button = document.querySelector('[data-action="create-group"]');
+  button.disabled = app.busy || !ready;
+  button.textContent = app.busy ? "正在确认…" : "确认名单，进入会议 →";
+  const discussionOnly = count && selected.every(a => !["codex","claude-code"].includes(executorAdapterForAgent(a)));
+  const notice = !count ? "确认名单后，由你决定何时开始会议。" : !ready ? "有员工待接入，请先验证或取消选择。" :
+    (fast ? `开会预计调用 ${count + 1} 次，含议长汇总。` : `首轮预计调用 ${count * 2 + 1}～${count * 3 + 1} 次，表决和组队另计。`);
+  document.querySelector("#seat-note").textContent = notice + (discussionOnly ? " 当前人员只能参会。需要交付文件时，请加入 Codex 或 Claude Code 员工。" : "");
+  for (const item of document.querySelectorAll("[data-select-agent]")) {
+    const active = app.selectedAgents.has(item.dataset.selectAgent);
+    item.setAttribute("aria-pressed", active);
+    item.querySelector(".tick").textContent = active ? "✓" : "＋";
+  }
+}
+
+function staffSearch(agent) {
+  return [agent.name, agent.description, agent.adapter, agent.sourceType, ...(agent.strengths || [])].join(" ").toLowerCase();
+}
+
+function drawMembers() {
+  const members = app.state.agents.filter(a => a.imported);
+  const list = document.querySelector(".member-list");
+  const query = app.memberQuery.toLowerCase().trim();
+  list.innerHTML = members.filter(a => staffSearch(a).includes(query)).map(a => {
+    const connection = executorConnection(a);
+    const selected = app.selectedAgents.has(a.id);
+    return `<button data-select-agent="${escapeHtml(a.id)}" aria-pressed="${selected}" title="${escapeHtml(a.description || a.name)}">
+      ${avatar(a)}<span><b>${escapeHtml(a.name)}</b>
+      <small class="${connection.available ? "" : "pending"}">${escapeHtml(provider(a.sourceType))} · ${connection.available ? "可参会" : "去接入 →"}</small></span>
+      <span class="tick">${selected ? "✓" : "＋"}</span></button>`;
+  }).join("") || (members.length ? '<p class="no-match">没有找到这名员工</p>' :
+    '<p class="no-match">名册还是空的。先到「全部员工」添加一名员工，回来后再安排入席。</p>');
 }
 
 function renderAssembly(project) {
-  const availableAgents = app.state.agents.filter((agent) => agent.imported);
-  const verifiedAgentCount = availableAgents.filter((agent) => executorConnection(agent).available).length;
-  const selectedConnections = [...app.selectedAgents].map((id) => executorConnection(app.state.agents.find((agent) => agent.id === id)));
-  const selectionReady = app.selectedAgents.size > 0 && selectedConnections.every((item) => item.available);
-  elements.contentView.innerHTML = `
-    <section class="assemble-page">
-      <div class="assemble-top">
-        <span class="eyebrow">第 2 步 · 选择圆桌成员</span>
-        <h1>${project.collaborationMode === "fast" ? "邀请谁参加快速协作？" : "邀请谁参加这次会议？"}</h1>
-        <p>只选择与“${escapeHtml(project.title)}”有关、且执行器已经完成真实收发验证的员工。建好房间后不会立即调用模型，等待会长开始。</p>
+  const fast = project.collaborationMode === "fast";
+  const details = [project.deliverable, ...(project.successCriteria || []), ...(project.constraints || [])].filter(Boolean);
+  elements.contentView.innerHTML = `<section class="assemble-page folio">
+    <div class="assembly-heading">
+      <button class="crumb" data-section="tasks">‹ 会议任务</button>
+      <span> / </span>${fast ? "快速协作" : "正式圆桌"}
+      ${project.phase !== "briefing" ? '<button class="text-button cancel-seating" data-action="cancel-seating">取消调整</button>' : ""}
+      <h1>${escapeHtml(project.title)}</h1>
+      <details><summary>${escapeHtml(project.brief)}</summary>
+        <p>${escapeHtml(project.brief)}</p>
+        ${details.length ? `<ul>${details.map(t => `<li>${escapeHtml(t)}</li>`).join("")}</ul>` : ""}
+        <button class="danger-ghost-button" data-action="delete-task">删除任务</button>
+      </details>
+    </div>
+    <div class="seating">
+      <div class="table-stage">
+        <div id="seats"></div>
+        <p class="inscription" id="seat-caption"></p>
       </div>
-      <div class="onboarding-strip">
-        <div class="${availableAgents.length ? "done" : "current"}"><span>${availableAgents.length ? "✓" : "1"}</span><b>导入员工</b><small>${availableAgents.length ? `${availableAgents.length} 名已导入` : "扫描或上传配置"}</small></div>
-        <div class="${verifiedAgentCount ? "done" : availableAgents.length ? "current" : ""}"><span>${verifiedAgentCount ? "✓" : "2"}</span><b>验证执行器</b><small>${verifiedAgentCount ? `${verifiedAgentCount} 名可调用` : "完成随机码收发"}</small></div>
-        <div class="${selectionReady ? "done" : verifiedAgentCount ? "current" : ""}"><span>${selectionReady ? "✓" : "3"}</span><b>选择成员</b><small>${selectionReady ? "可以建立房间" : "点击合适员工"}</small></div>
-      </div>
-      <div class="assembly-brief">
-        <span>${project.collaborationMode === "fast" ? "快速协作" : "正式圆桌"}</span>
-        <strong>${escapeHtml(project.brief)}</strong>
-      </div>
-      <div class="assemble-heading">
-        <div><strong>选择参会成员</strong><small>已选择 ${app.selectedAgents.size} 名</small></div>
-        <button class="ghost-button" data-action="add-agent">＋ 登记新 Agent</button>
-      </div>
-      <div class="agent-picker">
-        ${availableAgents.length ? availableAgents.map((agent) => {
-          const selected = app.selectedAgents.has(agent.id);
-          const connection = executorConnection(agent);
-          return `
-            <button class="picker-card ${selected ? "selected" : ""} ${connection.available ? "connected" : "disconnected"}" data-select-agent="${agent.id}" data-executor-ready="${connection.available}">
-              <span class="picker-check">${selected ? "✓" : "+"}</span>
-              ${avatar(agent)}
-              <span class="picker-copy">
-                <strong>${escapeHtml(agent.name)}</strong>
-                <small>${escapeHtml((agent.strengths || []).join(" · "))}</small>
-              </span>
-              <span class="adapter-label ${connection.available ? "ready" : "missing"}">${escapeHtml(connection.label)}</span>
-            </button>
-          `;
-        }).join("") : `
-          <div class="import-empty">
-            <div>
-              <span>↥</span>
-              <strong>员工名册还是空的</strong>
-              <small>这里不提供预设 Agent。请全面扫描本机 Codex、Claude Code、OpenClaw 与 Hermes Agent，或上传你已经调教好的配置文件。</small>
-              <button class="primary-button" data-action="add-agent">导入已调教 Agent</button>
-            </div>
-          </div>
-        `}
-      </div>
-      <div class="assemble-footer">
-        <button class="text-button" data-action="new-task">重新提出任务</button>
-        <button class="create-group-button" data-action="create-group" ${!selectionReady || app.busy ? "disabled" : ""}>
-          ${app.busy ? "正在建立房间…" : `${project.collaborationMode === "fast" ? "建立快速协作房间" : "建立圆桌房间"} (${app.selectedAgents.size})`} <span>→</span>
-        </button>
-        ${app.selectedAgents.size && !selectionReady ? '<small class="assembly-warning">所选成员中有执行器未通过真实收发验证，请先移除或完成验证。</small>' : ""}
-      </div>
-    </section>
-  `;
+      <section class="pick-panel">
+        <div class="pick-heading"><h2>选择参会员工</h2><span id="member-count" aria-live="polite"></span></div>
+        <input type="search" id="member-search" aria-label="搜索参会员工" placeholder="搜索姓名、职责或程序" value="${escapeHtml(app.memberQuery)}">
+        <div class="member-list"></div>
+        <button class="text-button add-from-room" data-action="staff-from-room">＋ 到全部员工添加新员工</button>
+        <div class="pick-confirm">
+        <label class="chair-line">${emblem("crown")} 议长 <select id="chair-select"></select></label>
+        <button class="primary-button" data-action="create-group" disabled></button>
+        </div>
+        <small id="seat-note"></small>
+      </section>
+    </div>
+  </section>`;
+  drawMembers();
+  drawSeats();
 }
 
 function renderGate(project) {
@@ -573,12 +672,12 @@ function renderGate(project) {
     voting: ["成员投票：已记录", "通过门槛：超过80%", "实施权限：锁定"],
     staffing: ["执行方式：已确定", "实施成员：已确定", "实施权限：锁定"],
     chair_review: ["圆桌决议：待审批", "会长决定：等待", "实施权限：锁定"],
-    execution: ["会长批准：已记录", `成果目录：${implementationStatus === "running" ? "受控写入" : "待确认"}`, "任意终端：锁定", "浏览器与外部操作：锁定"]
+    execution: ["会长批准：已记录", `交付状态：${implementationStatusLabel(implementationStatus)}`, "任意终端：锁定", "浏览器与外部操作：锁定"]
   }[project.phase] || ["当前阶段：处理中", "实施权限：锁定"];
   const gateClass = project.phase === "chair_review" ? "review" : project.phase === "execution" ? "approved" : "";
   const title = project.phase === "chair_review" ? "等待会长决定" : project.phase === "execution" ? "会长已批准" : "当前权限";
   const text = project.phase === "chair_review"
-    ? "方案已超过八成通过，执行方式和成员也已确定；只有会长批准后才能正式实施。"
+    ? (project.collaborationMode === "fast" ? "议长已汇总建议和分工，快速协作无需投票。" : "方案已获超过八成赞成票，分工已确定。") + "请会长审批，实施前需再次确认。"
     : project.phase === "execution"
       ? "圆桌决议已经生效。成果中心只开放平台管理的任务目录；每次实施仍需会长单独确认。"
       : "会议阶段只允许思考、讨论与投票，不会自动操作电脑。";
@@ -610,7 +709,7 @@ function messageHtml(item) {
         <div class="message-meta">
           <strong>${escapeHtml(agent.name)}</strong>
           ${item.kind && kindLabels[item.kind] ? `<span class="message-kind">${kindLabels[item.kind]}</span>` : ""}
-          ${item.real ? `<span class="real-badge">真实 ${escapeHtml(item.executor === "claude-code" ? "Claude Code" : "Codex")} · 只读</span>` : ""}
+          ${item.real ? `<span class="real-badge">${escapeHtml(provider(item.executor))} · ${item.kind === "implementation" ? "实施" : "参会"}</span>` : ""}
           <time>${formatTime(item.createdAt)}</time>
         </div>
         <div class="message-content">${escapeHtml(item.content)}</div>
@@ -742,42 +841,21 @@ function discussionActions(project) {
   return "";
 }
 
-function renderBriefing(project) {
-  const modeLabel = project.collaborationMode === "fast" ? "快速协作" : "正式圆桌";
-  const nextStep = project.collaborationMode === "fast"
-    ? "选择成员后，他们会各提交一次建议，由议长综合方案与分工。"
-    : "选择成员后，他们会先独立提出想法，再处理异议并形成候选方案。";
-  elements.contentView.innerHTML = `
-    <div class="briefing-start-page">
-      <section class="briefing-start-card">
-        <span class="eyebrow">${modeLabel} · 第一步</span>
-        <h2>${escapeHtml(project.title)}</h2>
-        <p>${escapeHtml(project.brief)}</p>
-        <div class="briefing-facts">
-          <article><small>期望交付</small><strong>${escapeHtml(project.deliverable || "由圆桌补充确认")}</strong></article>
-          <article><small>完成标准</small><strong>${project.successCriteria?.length ? `${project.successCriteria.length} 条已填写` : "尚未填写，将作为未知项保留"}</strong></article>
-          <article><small>限制条件</small><strong>${project.constraints?.length ? `${project.constraints.length} 条` : "暂无补充限制"}</strong></article>
-        </div>
-        ${(project.successCriteria || []).length ? `<details><summary>查看完成标准</summary><ul>${project.successCriteria.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul></details>` : ""}
-        <div class="briefing-next-step"><span>下一步</span><p>${nextStep}</p></div>
-        <button class="primary-button briefing-primary-action" data-action="choose-members">选择参与成员 <span>→</span></button>
-      </section>
-    </div>
-  `;
-}
-
 function renderDiscussion(project) {
   elements.contentView.innerHTML = `
     <div class="brief-card">
       <span class="eyebrow">任务简报</span>
       <h3>${escapeHtml(project.title)}</h3>
       <p>${escapeHtml(project.brief)}</p>
+      <details class="mobile-roster"><summary>参会名单（${project.participants.length}）</summary>
+        <p>${project.participants.map(id => escapeHtml(agentById(id).name) + (id === project.meetingChairId ? "（议长）" : "")).join("、")}</p>
+      </details>
       <div class="constraint-row">
         <span>交付：${escapeHtml(project.deliverable)}</span>
         ${(project.successCriteria || []).length
           ? project.successCriteria.map((criterion) => `<span class="success-criterion">完成：${escapeHtml(criterion)}</span>`).join("")
           : '<span class="success-criterion pending">完成标准待会议确认</span>'}
-        ${project.constraints.map((constraint) => `<span>${escapeHtml(constraint)}</span>`).join("")}
+        ${(project.constraints || []).map((constraint) => `<span>${escapeHtml(constraint)}</span>`).join("")}
       </div>
     </div>
     <div class="chat-stream">
@@ -792,6 +870,9 @@ function renderDiscussion(project) {
 }
 
 function chairDecisionDockHtml(project, proposal, plan, vote = null) {
+  if (project.phase === "execution") return `<section class="approval-box approved-box">
+    <div><h3>会长已批准方案与分工</h3><p>已生成的文件可在成果中心查看。开始实施需单独确认。</p></div>
+    <button class="primary-button" data-tab-target="results">进入成果中心 →</button></section>`;
   if (project.phase !== "chair_review" || !plan) return "";
   const unknownCount = proposalItems(proposal, "unknowns").length;
   const evidence = vote
@@ -803,7 +884,7 @@ function chairDecisionDockHtml(project, proposal, plan, vote = null) {
       <input id="approval-feedback" placeholder="可选：批准条件或退回原因" />
       <div class="approval-actions">
         <button class="secondary-button" data-decision="revise">退回重议</button>
-        <button class="primary-button" data-decision="approve">批准正式开始</button>
+        <button class="primary-button" data-decision="approve">批准方案与分工</button>
       </div>
     </section>
   `;
@@ -821,7 +902,7 @@ function renderCharter(project) {
           <div><span class="eyebrow">Fast collaboration</span><h2>${escapeHtml(quickProposal.title)}</h2><p>${escapeHtml(quickProposal.summary)}</p></div>
           <span class="status-pill ${approved ? "approved" : ""}">${approved ? "会长已批准" : "等待会长审批"}</span>
         </div>
-        <div class="quick-mode-notice"><strong>快速协作方案</strong><span>成员一次提交建议，由议长综合方案与分工；本流程没有全员投票，不会伪装成超过八成通过。</span></div>
+        <div class="quick-mode-notice">本次采用快速协作。议长已汇总建议和分工，无需全员表决。</div>
         ${chairDecisionDockHtml(project, quickProposal, plan)}
         ${proposalLedgerHtml(quickProposal)}
         <div class="resolution-grid">
@@ -837,7 +918,6 @@ function renderCharter(project) {
             }).join("")}
           </div>
         </div>
-        ${project.phase === "execution" ? `<div class="approval-box approved-box"><span class="eyebrow">Approved</span><h3>会长已批准快速协作方案</h3><p>请前往“成果中心”单独确认开始实施；批准本身不会自动调用员工。</p><button class="primary-button" data-tab-target="results">进入成果中心</button></div>` : ""}
       </div>
     `;
     return;
@@ -922,7 +1002,6 @@ function renderCharter(project) {
       ${project.phase === "voting" && !plan ? `<div class="empty-card">方案已通过，系统正在自动衔接真实执行组队。</div>` : ""}
       ${project.phase === "deliberation" && !vote.passed ? `<div class="resolution-action"><button class="primary-button" data-tab-target="discussion">未通过，返回圆桌继续碰撞</button></div>` : ""}
       ${project.phase === "staffing" ? `<div class="empty-card">执行团队已经形成，系统正在自动上报会长。</div>` : ""}
-      ${project.phase === "execution" ? `<div class="approval-box approved-box"><span class="eyebrow">Approved</span><h3>会长已批准方案</h3><p>批准结果已记录；请前往成果中心单独确认开始受控实施。平台不会自动运行，也不开放任意终端、网络或外部服务。</p><button class="primary-button" data-tab-target="results">进入成果中心</button></div>` : ""}
     </div>
   `;
 }
@@ -957,17 +1036,18 @@ function artifactPreviewHtml(project, artifacts) {
 async function loadArtifactPreview(projectId, artifact) {
   if (!artifact || app.artifactPreviewBusy) return;
   const path = artifact.path;
+  const runId = currentProject()?.implementation?.runId;
   if (app.activeArtifactPreview?.projectId === projectId && app.activeArtifactPreview.path === path && !app.activeArtifactPreview.error) return;
   app.artifactPreviewBusy = true;
-  app.activeArtifactPreview = { projectId, path, content: "", error: "", loading: true };
+  app.activeArtifactPreview = { projectId, runId, path, content: "", error: "", loading: true };
   render();
   try {
     const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(path)}`);
-    if (!response.ok) throw new Error(`读取失败（HTTP ${response.status}）`);
+    if (!response.ok) throw new Error((await response.json()).error || `读取失败（HTTP ${response.status}）`);
     const content = await response.text();
-    app.activeArtifactPreview = { projectId, path, content, error: "", loading: false };
+    app.activeArtifactPreview = { projectId, runId, path, content, error: "", loading: false };
   } catch (error) {
-    app.activeArtifactPreview = { projectId, path, content: "", error: error.message || "无法读取成果文件", loading: false };
+    app.activeArtifactPreview = { projectId, runId, path, content: "", error: error.message || "无法读取成果文件", loading: false };
   } finally {
     app.artifactPreviewBusy = false;
     render();
@@ -987,6 +1067,10 @@ function renderResults(project) {
   }
 
   const artifacts = implementation?.artifacts || [];
+  const versions = implementation?.versions || [];
+  if (app.activeArtifactPreview?.projectId === project.id && app.activeArtifactPreview.runId !== implementation?.runId) {
+    app.activeArtifactPreview = null;
+  }
   const checks = implementation?.checks || [];
   const reports = implementation?.memberReports || [];
   const openIssues = implementation?.openIssues || [];
@@ -1011,6 +1095,7 @@ function renderResults(project) {
 
       ${artifacts.length ? `
         <section class="deliverable-section">
+          ${implementation?.summary ? `<p class="delivery-summary">${escapeHtml(implementation.summary)}</p>` : ""}
           <div class="section-heading"><div><span class="eyebrow">Artifacts</span><h3>交付文件</h3></div><span>${artifacts.length} 个</span></div>
           <div class="artifact-list">${artifacts.map((artifact) => {
             const href = `/api/projects/${encodeURIComponent(project.id)}/artifacts/${encodeURIComponent(artifact.path)}`;
@@ -1020,6 +1105,11 @@ function renderResults(project) {
           ${artifactPreviewHtml(project, artifacts)}
         </section>` : ""}
 
+      ${versions.length ? `<details class="member-report-details past-versions"><summary>历史交付与修订意见（${versions.length} 版）</summary>
+        ${versions.map((version, i) => `<section><strong>第 ${i + 1} 版 · ${formatDateTime(version.completedAt)}</strong>
+          <p>${escapeHtml(version.feedback || "未填写修订意见")}</p>
+          ${version.artifacts.map(file => `<a href="/api/projects/${encodeURIComponent(project.id)}/artifacts/${encodeURIComponent(file.path)}?version=${encodeURIComponent(version.id)}&amp;download=1">下载 ${escapeHtml(file.path)}</a>`).join("")}
+        </section>`).join("")}</details>` : ""}
       ${checks.length ? `
         <section class="deliverable-section">
           <div class="section-heading"><div><span class="eyebrow">Acceptance evidence</span><h3>成功标准与检查报告</h3></div><span>成员自报 · 待会长核对</span></div>
@@ -1049,7 +1139,7 @@ function renderResults(project) {
 function renderHistory(project) {
   elements.contentView.innerHTML = `
     <div class="history-view">
-      <div class="view-intro"><div><span class="eyebrow">Audit trail</span><h2>阶段与决策记录</h2><p>思想碰撞、每一票、执行成员选择和会长决定都会留下记录。</p></div></div>
+      <div class="view-intro"><div><span class="eyebrow">Audit trail</span><h2>阶段与决策记录</h2><p>纪要包含当前方案、分工、会长决定和会议发言，保存在本机。</p></div><button class="primary-button" data-action="export-minutes">导出纪要</button></div>
       <div class="timeline">
         ${[...project.history].reverse().map((event) => `
           <div class="timeline-item"><strong>${escapeHtml(event.label)}</strong><span>${escapeHtml(event.detail)}</span><time>${formatDateTime(event.createdAt)}</time></div>
@@ -1122,36 +1212,59 @@ function employeeTrackRecordHtml(agent) {
   `;
 }
 
+function provider(type) {
+  return { codex: "Codex", "claude-code": "Claude Code", openclaw: "OpenClaw", hermes: "Hermes Agent" }[type] || type || "通用配置";
+}
+
+function returnToRoom() {
+  const project = app.state.projects.find(p => p.id === app.returnProjectId);
+  return project ? `<button class="back-room" data-action="resume-room">‹ 返回「${escapeHtml(project.title)}」${app.returnToMeeting ? "会议" : "选人"}</button>` : "";
+}
+
 function renderDirectory() {
-  const importedAgents = app.state.agents.filter((agent) => agent.imported);
-  elements.contentView.innerHTML = `
-    <div class="directory-view">
-      <div class="view-intro">
-        <div><span class="eyebrow">Employee channel</span><h2>AI 员工名册</h2><p>名册只展示你实际导入的配置。发现程序、登记路径和真实收发验证是三个独立状态，不会自动冒充已接入。</p></div>
-        <button class="primary-button" data-action="add-agent">＋ 添加员工</button>
-      </div>
-      <div class="directory-grid">
-        ${importedAgents.length ? importedAgents.map((agent) => {
-          const connection = executorConnection(agent);
-          const status = executorStatusForSource(agent.sourceType);
-          return `
-          <article class="directory-card" data-agent-id="${escapeHtml(agent.id)}" data-auto-imported="${agent.autoImported ? "true" : "false"}">
-            <div class="directory-head">${avatar(agent)}<div><h3>${escapeHtml(agent.name)}</h3><span>${escapeHtml(agent.adapter || "内置成员")} · ${escapeHtml(agent.availability)}${agent.autoImported ? " · 自动同步" : ""}</span></div></div>
-            <div class="employee-executor-row ${connection.available ? "connected" : "missing"}"><span>${connection.available ? `✓ ${escapeHtml(connection.label)}` : `! ${escapeHtml(connection.label)}`}</span>${status?.registered && status?.managedBy === "user" ? `<button class="text-button" data-action="disconnect-executor" data-adapter="${escapeHtml(agent.sourceType)}">删除程序登记</button>` : !connection.available && ["codex", "claude-code", "openclaw", "hermes"].includes(agent.sourceType) ? '<button class="text-button" data-action="open-tools">去登记并验证</button>' : ""}</div>
-            <small class="evidence-label">${agent.strengthsSource === "user-provided" ? "用户填写的方向" : "根据配置关键词自动提取，未验证"}</small>
-            <div class="tag-list">${(agent.strengths || []).map((tag) => `<span class="capability-tag">${escapeHtml(tag)}</span>`).join("")}</div>
-            ${employeeCapabilityHtml(agent)}
-            ${employeeTrackRecordHtml(agent)}
-            <div class="directory-footer"><span>${agent.toolsSource === "user-provided" ? "用户填写工具" : "配置中发现的工具线索"}：${escapeHtml((agent.tools || []).join("、") || "未发现")}</span><b>未进行能力评分</b></div>
-          </article>
-        `;
-        }).join("") : `<div class="empty-card" style="grid-column:1/-1">尚未导入任何员工。请从本机 Codex Agent 或已有配置文件导入。</div>`}
-      </div>
+  const employees = app.state.agents.filter(a => a.imported);
+  const ready = employees.filter(a => executorConnection(a).available).length;
+  elements.contentView.innerHTML = `<section class="directory-view folio">
+    ${returnToRoom()}
+    <div class="view-intro">
+      <div><div class="eyebrow">The fellowship</div><h1>全部员工</h1></div>
+      <button class="primary-button" data-action="add-agent">＋ 添加新员工</button>
     </div>
-  `;
+    ${employees.length ? `<div class="list-toolbar">
+      <span>共 ${employees.length} 名 · ${ready} 名可参会</span>
+      <input type="search" id="staff-search" aria-label="搜索员工" placeholder="搜索姓名、职责或程序">
+    </div>
+    <div class="directory-grid">
+      ${employees.map(agent => {
+        const connection = executorConnection(agent);
+        const status = executorStatusForSource(agent.sourceType);
+        return `<article class="directory-card" data-agent-id="${escapeHtml(agent.id)}" data-auto-imported="${Boolean(agent.autoImported)}">
+          <div class="directory-head">${avatar(agent)}<div><h3>${escapeHtml(agent.name)}</h3>
+            <small>${escapeHtml(provider(agent.sourceType))} · ${agent.autoImported ? "自动同步" : agent.profileKind === "manual-profile" ? "手动新建" : "已导入"}</small></div></div>
+          <p>${escapeHtml(agent.description || "尚未填写职责")}</p>
+          <div class="employee-executor-row ${connection.available ? "connected" : "missing"}">
+            <span>${escapeHtml(connection.label)}</span>
+            ${!connection.available && executorAdapterForAgent(agent) ? `<button class="text-button" data-action="open-tools" data-adapter="${escapeHtml(agent.sourceType)}">去接入 →</button>` : ""}
+          </div>
+          ${agent.capabilityManifest ? employeeCapabilityHtml(agent) : ""}
+          ${employeeTrackRecordHtml(agent)}
+          ${status?.managedBy === "user" && status.registered ? `<details><summary>程序设置</summary><button class="danger-ghost-button" data-action="disconnect-executor" data-adapter="${escapeHtml(agent.sourceType)}">删除程序登记</button></details>` : ""}
+        </article>`;
+      }).join("")}
+    </div><p class="no-match" id="staff-empty" hidden>没有找到匹配的员工</p>` :
+      `<div class="empty-hall">${emblem("knight")}<h2>名册还是空的</h2><p>添加新员工时，可以直接写下姓名与职责，也可以从本机导入配置。</p></div>`}
+  </section>`;
 }
 
 function renderTools() {
+  const adapterHint = app.manualExecutorAdapter;
+  const pendingMember = app.pendingSelection && agentById(app.pendingSelection.id);
+  const target = executorStatusForSource(adapterHint);
+  const setup = adapterHint && !target?.available ? `<div class="setup-help">
+    <strong>${pendingMember ? "为 " + escapeHtml(pendingMember.name) + " " : ""}接入 ${escapeHtml(provider(adapterHint))}</strong>
+    <p>${target?.registered ? "已登记程序，点击下方「验证真实收发」。" : "选择已发现的本机程序，或填写启动命令。先核对路径，再登记并验证收发。"}${pendingMember ? "验证通过后会自动返回本次会议并入席。" : ""}</p>
+    ${target?.registered ? "" : '<button class="text-button" data-action="locate-command">手动指定程序 →</button>'}
+  </div>` : "";
   const policies = [
     { title: "项目成果文件", text: "会长批准并再次确认后，平台只允许实施成员提交任务成果目录内的文本文件；不会向员工开放任意文件系统。", items: [["会议阶段", "已限制"], ["会长审批前", "已限制"], ["任务成果目录", "受控开放"]] },
     { title: "终端与进程（规划）", text: "目标：命令按风险分级审批。当前版本没有通用终端授权层。", items: [["安全命令", "尚未实现"], ["未知命令", "尚未实现"], ["危险命令", "不开放"]] },
@@ -1174,7 +1287,8 @@ function renderTools() {
       status,
       discovered: scannedExecutorItems.find((item) => item.suggestedAdapter === adapter) || null
     }))
-    .filter((item) => item.status?.registered || item.discovered);
+    .filter((item) => item.status?.registered || item.discovered)
+    .sort((a,b) => Number(b.adapter === adapterHint) - Number(a.adapter === adapterHint));
   const connectionCards = visibleExecutorCards.map(({ adapter, label, status, discovered }) => {
     const registered = Boolean(status?.registered);
     const displayPath = registered
@@ -1208,7 +1322,7 @@ function renderTools() {
         <p>这里只表示本次扫描发现了线索；尚未保存路径，也不能参加会议。</p>
       `}
     </article>
-  `; }).join("") || '<div class="executor-scan-empty"><strong>还没有发现或登记本地 Agent</strong><span>这里不会列出平台支持但设备上未发现的类型。请先运行下方深度扫描。</span></div>';
+  `; }).join("") || '<div class="executor-scan-empty"><strong>还没有发现或登记本地 Agent</strong><span>可填写本机程序路径，或扫描这台电脑。</span></div>';
   const scanReport = app.executorScanReport;
   const scanDiagnostics = scanReport ? `<div class="executor-safety-note">本次${scanReport.mode === "deep" ? "全盘深度" : "快速"}扫描检查了 ${Number(scanReport.directoriesVisited || 0)} 个目录、${Number(scanReport.filesChecked || 0)} 个文件名，用时 ${Math.max(1, Math.round(Number(scanReport.durationMs || 0) / 1000))} 秒。${scanReport.truncated ? `扫描达到安全上限（${escapeHtml(scanReport.limitReason || "范围过大")}），结果可能不完整。` : "已完成设定范围。"}扫描结果只是线索，不代表安装可用或已经接入。</div>` : "";
   const scanResults = app.executorScanBusy
@@ -1229,7 +1343,7 @@ function renderTools() {
             ${executorRegistrationButton(item, item.alreadyRegistered ? "重新登记" : "登记这个程序", `action-button ${item.alreadyRegistered ? "" : "primary"}`)}
           ` : item.connectable ? `
             <span class="executor-coming">识别不确定 · 请用下方“手动添加本地 Agent”核对路径</span>
-          ` : item.supported ? '<span class="executor-coming">只发现配置线索 · 仍需找到程序本体</span>' : '<span class="executor-coming">已发现线索 · 当前没有真实调用适配器</span>'}
+          ` : item.supported ? '<span class="executor-coming">请核对程序本体或使用下方路径登记</span>' : '<span class="executor-coming">已发现线索 · 当前没有真实调用适配器</span>'}
           ${item.alternatives?.length ? `<details class="executor-alternatives"><summary>另发现 ${item.alternatives.length} 个安装位置</summary><div>${item.alternatives.map((alternative) => `
             <div class="executor-alternative-row"><code title="${escapeHtml(alternative.displayPath || alternative.executable)}">${escapeHtml(alternative.displayPath || alternative.executable)}</code>${alternative.connectable && alternative.confidence !== "possible" ? executorRegistrationButton(alternative, "登记这个", "text-button") : `<span>${alternative.confidence === "possible" ? "可能匹配，需路径核对" : alternative.kind === "configuration" ? "配置线索" : "暂不支持"}</span>`}</div>
           `).join("")}</div></details>` : ""}
@@ -1252,11 +1366,13 @@ function renderTools() {
         </div>`
       : "";
   elements.contentView.innerHTML = `
-    <div class="tools-view">
+    <div class="tools-view folio">
+      ${returnToRoom() || (app.fromDirectory ? '<button class="back-room" data-section="employees">‹ 返回全部员工</button>' : "")}
       <datalist id="executor-type-suggestions">${app.executorSupportedTypes.flatMap((type) => [`<option value="${escapeHtml(type.label)}"></option>`, `<option value="${escapeHtml(type.value)}"></option>`]).join("")}</datalist>
-      <div class="view-intro"><div><span class="eyebrow">Executor setup</span><h2>发现、登记并验证本地 Agent</h2><p>扫描只负责发现；登记只保存程序位置；只有真实发送校验消息并收到随机校验码，才会允许参会。</p></div></div>
+      <div class="view-intro"><div><span class="eyebrow">Connections</span><h1>接入设置</h1><p>确认登记会启动程序检查版本。请先核对来源，再验证收发。</p></div></div>
+      ${setup}
       <section class="executor-setup-section">
-        <div class="executor-step-head"><span>01</span><div><strong>设备中发现或已登记</strong><small>只显示本机扫描结果和已有登记；平台支持但未发现的类型不会占位</small></div></div>
+        <div class="executor-step-head"><span>01</span><div><strong>设备中发现或已登记</strong><small>同一程序只需验证一次，使用它的员工即可参会。</small></div></div>
         <div class="executor-connection-grid">${connectionCards}</div>
       </section>
       <section class="executor-setup-section scan-section">
@@ -1269,7 +1385,7 @@ function renderTools() {
         </div>
         <div class="executor-results">${scanResults}</div>
         ${scanDiagnostics}
-        <div class="executor-safety-note">登记只保存程序位置，不保存账号密码，也不会自动授权；之后仍需单独完成真实收发验证。</div>
+        <div class="executor-safety-note">扫描不启动候选程序。确认登记后才会启动程序检查版本，参会前还需单独验证真实收发。</div>
       </section>
       <section class="executor-setup-section manual-path-section">
         <div class="executor-step-head"><span>03</span><div><strong>手动添加本地 Agent</strong><small>适合 OpenClaw、Hermes Agent 等已经独立部署在电脑上的员工</small></div></div>
@@ -1298,10 +1414,10 @@ function renderTools() {
 
 function renderMainContent(project) {
   if (app.activeSection === "home") return renderLanding();
+  if (app.activeSection === "tasks") return renderTasks();
   if (app.activeSection === "assemble") return renderAssembly(project);
   if (app.activeSection === "employees") return renderDirectory();
   if (app.activeSection === "tools") return renderTools();
-  if (project.phase === "briefing") return renderBriefing(project);
   if (app.activeTab === "charter") return renderCharter(project);
   if (app.activeTab === "results") return renderResults(project);
   if (app.activeTab === "history") return renderHistory(project);
@@ -1326,8 +1442,25 @@ function syncBackgroundPolling() {
   app.pollTimer = setTimeout(async () => {
     app.pollTimer = null;
     try {
-      app.state = await api("/api/state");
-      render();
+      const previous = app.state;
+      const state = await api("/api/state");
+      if (app.state === previous && !app.busy) {
+        const currentId = currentProject()?.id;
+        const previousProject = currentProject();
+        app.state = state;
+        // Avoid replacing a form just because another meeting progressed.
+        if (app.activeSection !== "meeting" || (currentId === currentProject()?.id
+          && JSON.stringify(previousProject) === JSON.stringify(currentProject()))) {
+          if (app.activeSection === "tasks") drawTaskList();
+          syncBackgroundPolling();
+        } else {
+          const view = elements.contentView;
+          const keepScroll = view.scrollHeight - view.scrollTop - view.clientHeight > 80;
+          const top = view.scrollTop;
+          render();
+          if (keepScroll && currentId === currentProject()?.id) requestAnimationFrame(() => { view.scrollTop = top; });
+        }
+      } else syncBackgroundPolling();
     } catch {
       syncBackgroundPolling();
     }
@@ -1337,8 +1470,8 @@ function syncBackgroundPolling() {
 function updateTaskModeNote() {
   const mode = document.querySelector('#new-task-form input[name="collaborationMode"]:checked')?.value || "formal";
   elements.taskFlowNote.textContent = mode === "fast"
-    ? "提出后先选择参与成员。成员各提交一次真实建议，由议长综合方案与分工并上报会长；只有会长批准并再次确认后才会开始受控实施。快速协作不进行全员投票。"
-    : "提出后先选择参会成员。成员完成思想碰撞与严格超过八成的真实表决后，系统会自动完成执行组队并上报会长；只有会长批准并再次确认后才会开始受控实施。";
+    ? "快速协作不进行全员投票。议长汇总建议后交你审批。"
+    : "赞成票须严格超过八成。组队后交你审批，再单独确认实施。";
 }
 
 function openNewTaskDialog() {
@@ -1349,49 +1482,53 @@ function openNewTaskDialog() {
 function render() {
   if (!app.state) return;
   const project = currentProject();
-  renderProjectList();
-  if (!project) {
-    app.activeSection = "home";
-    document.body.classList.add("focus-mode");
-    document.body.classList.remove("briefing-mode");
-    document.querySelector(".project-header").style.display = "none";
-    elements.phaseTrack.style.display = "none";
-    elements.roomTabs.style.display = "none";
-    elements.messageForm.style.display = "none";
-    elements.deleteProjectButton.style.display = "none";
-    elements.agentRoster.innerHTML = "";
-    elements.roomStack.innerHTML = "";
-    elements.gateSection.innerHTML = "";
-    renderLanding();
-    syncBackgroundPolling();
-    return;
-  }
-  const focusMode = ["home", "assemble"].includes(app.activeSection);
-  document.body.classList.toggle("focus-mode", focusMode);
-  renderRoster();
-  renderRooms(project);
-  renderGate(project);
-  renderPhaseTrack(project);
-
+  if (!project && ["assemble","meeting"].includes(app.activeSection)) app.activeSection = "tasks";
   const inMeeting = app.activeSection === "meeting";
-  const briefingOnly = inMeeting && project.phase === "briefing";
-  document.body.classList.toggle("briefing-mode", briefingOnly);
-  document.querySelector(".project-header").style.display = focusMode ? "none" : "flex";
-  elements.projectTitle.textContent = inMeeting ? `${project.title} · ${project.collaborationMode === "fast" ? "快速协作" : "圆桌会议"}` : app.activeSection === "employees" ? "AI 员工名册" : "执行器接入";
-  elements.phaseTrack.style.display = inMeeting && !briefingOnly ? "grid" : "none";
-  elements.roomTabs.style.display = inMeeting && !briefingOnly ? "flex" : "none";
-  elements.messageForm.style.display = inMeeting && !briefingOnly && app.activeTab === "discussion" ? "grid" : "none";
-  elements.deleteProjectButton.style.display = inMeeting ? "inline-flex" : "none";
-  elements.discussionCount.textContent = project.messages.filter((item) => item.sender === "human" || item.real).length;
-  elements.charterBadge.textContent = project.collaborationMode === "fast"
-    ? project.candidateProposal ? (project.executionPlan?.status === "chair-approved" ? "已批准" : "待会长") : "待方案"
-    : !project.proposalVote ? "待表决" : project.executionPlan?.status === "chair-approved" ? "已批准" : project.phase === "chair_review" ? "待会长" : `${project.proposalVote.approvalPercent}%`;
-  elements.resultsBadge.textContent = implementationStatusLabel(project.implementation?.status);
+  const key = [app.activeSection, project?.id, app.activeTab].join("/");
+  if (app.viewProjectId !== (project?.id || null)) {
+    app.viewProjectId = project?.id || null;
+    elements.messageInput.value = app.messageDrafts.get(app.viewProjectId) || "";
+    elements.messageInput.style.height = "auto";
+  }
+  if (app.viewKey !== key) {
+    window.scrollTo(0, 0);
+    elements.contentView.scrollTop = 0;
+    app.viewKey = key;
+  }
+  document.body.dataset.view = app.activeSection;
+  const pageTitle = { home: "主厅", employees: "全部员工", tasks: "会议任务", tools: "接入设置" }[app.activeSection];
+  document.title = (pageTitle || project.title) + " · 圆桌会议";
+  document.querySelector("#invite-agent-button").hidden = !inMeeting || !canAssemble(project);
+  elements.messageForm.hidden = !inMeeting || app.activeTab !== "discussion";
+  if (inMeeting) {
+    elements.projectTitle.textContent = project.title;
+    renderRoster();
+    renderRooms(project);
+    renderGate(project);
+    renderPhaseTrack(project);
+    elements.discussionCount.textContent = project.messages.filter((item) => item.sender === "human" || item.real).length;
+    elements.charterBadge.textContent = project.collaborationMode === "fast"
+      ? project.candidateProposal ? (project.executionPlan?.status === "chair-approved" ? "已批准" : "待会长") : "待方案"
+      : !project.proposalVote ? "待表决" : project.executionPlan?.status === "chair-approved" ? "已批准" : project.phase === "chair_review" ? "待会长" : `${project.proposalVote.approvalPercent}%`;
+    elements.resultsBadge.textContent = implementationStatusLabel(project.implementation?.status);
+  }
 
-  document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.section === app.activeSection));
-  elements.mobileNav?.querySelectorAll("[data-mobile-section]").forEach((item) => item.classList.toggle("active", item.dataset.mobileSection === app.activeSection));
-  document.querySelectorAll(".room-tab").forEach((tab) => tab.classList.toggle("active", tab.dataset.tab === app.activeTab));
+  const section = inMeeting || app.activeSection === "assemble" ? "tasks" : app.activeSection;
+  document.querySelectorAll(".folio-nav button, .mobile-nav button").forEach(item => {
+    item.classList.toggle("active", item.dataset.section === section);
+    if (item.dataset.section === section) item.setAttribute("aria-current", "page");
+    else item.removeAttribute("aria-current");
+  });
+  document.querySelectorAll(".room-tab").forEach(tab => {
+    const active = tab.dataset.tab === app.activeTab;
+    tab.classList.toggle("active", active);
+    tab.setAttribute("aria-selected", active);
+  });
   renderMainContent(project);
+  if (inMeeting) {
+    const feedback = elements.contentView.querySelector("#approval-feedback, #acceptance-feedback");
+    if (feedback) feedback.value = app.feedbackDrafts.get(feedbackKey(project, feedback.id)) || "";
+  }
   syncBackgroundPolling();
 }
 
@@ -1407,6 +1544,10 @@ async function performProjectAction(action) {
     const count = project.participants?.length || 0;
     const confirmed = window.confirm(`将调用 ${count} 名成员各提交一次建议，再由议长综合方案与分工。\n\n快速模式不会进行异议反驳或全员投票，最终仍需会长审批。预计 ${count + 1} 次模型调用。\n\n是否开始？`);
     if (!confirmed) return;
+  }
+  if (action === "vote") {
+    const count = project.participants.length;
+    if (!window.confirm(`将调用 ${count} 名成员逐一表决，至少需要 ${Math.floor(count * 0.8) + 1} 票赞成。通过后会自动再调用 ${count} 名成员推荐分工。是否开始？`)) return;
   }
   if (action === "implementation-start") {
     const count = project.executionPlan?.executors?.length || 0;
@@ -1447,32 +1588,64 @@ async function performProjectAction(action) {
 elements.contentView.addEventListener("click", async (event) => {
   const selectTarget = event.target.closest("[data-select-agent]");
   if (selectTarget) {
+    if (app.busy) return;
     const id = selectTarget.dataset.selectAgent;
     if (app.selectedAgents.has(id)) {
       app.selectedAgents.delete(id);
+      app.seats = app.seats.map(s => s === id ? null : s);
+      app.seats = app.seats.slice(0,12).concat(app.seats.slice(12).filter(Boolean));
+      while (app.seats.length && !app.seats.at(-1)) app.seats.pop();
     } else {
-      const agent = app.state.agents.find((item) => item.id === id);
-      try {
-        await refreshExecutorStatus();
-      } catch {}
-      const connection = executorConnection(agent);
-      if (connection.available) {
-        app.selectedAgents.add(id);
-      } else {
+      const agent = agentById(id);
+      if (!executorConnection(agent).available) {
         const adapter = executorAdapterForAgent(agent);
-        if (adapter) app.manualExecutorAdapter = adapter;
-        app.activeSection = "tools";
-        render();
-        showToast(`${agent?.name || "这名员工"}尚未通过真实收发验证，已为你打开执行器页面`);
-        setTimeout(() => document.querySelector("#manual-executor-path")?.focus(), 0);
+        if (!adapter) return showToast("这份配置缺少适配器，请在导入时指定程序类型。");
+        navigate("tools", { adapter, pending: { id, projectId: currentProject().id } });
+        document.querySelector(`[data-action="live-check-executor"][data-adapter="${adapter}"]`)?.focus();
         return;
       }
+      addToTable(id);
     }
-    return render();
+    return drawSeats();
   }
   const actionTarget = event.target.closest("[data-action]");
   if (actionTarget) {
     const action = actionTarget.dataset.action;
+    if (action === "open-employees") return navigate("employees");
+    if (action === "open-tasks") return navigate("tasks");
+    if (action === "delete-task") return elements.deleteProjectButton.click();
+    if (action === "cancel-seating") {
+      const project = currentProject();
+      saveSeating(project, null);
+      return switchProject(project.id);
+    }
+    if (action === "staff-from-room" && !app.busy) {
+      navigate("employees");
+      return openEmployeeDialog();
+    }
+    if (action === "resume-room") {
+      const project = app.state.projects.find(p => p.id === app.returnProjectId);
+      if (!project) return navigate("tasks");
+      app.pendingSelection = null;
+      return app.returnToMeeting || !canAssemble(project) ? switchProject(project.id) : enterAssembly(project);
+    }
+    if (action === "seat" && !app.busy) {
+      const index = Number(actionTarget.dataset.index);
+      const id = app.seats[index];
+      app.targetSeat = id || app.targetSeat === index ? null : index;
+      if (id) app.chairId = id;
+      drawSeats();
+      if (!id && app.targetSeat !== null) document.querySelector("#member-search").focus();
+      else document.querySelector('.seat[data-index="' + index + '"]')?.focus({ preventScroll: true });
+      return;
+    }
+    if (action === "export-minutes") return saveMinutes(currentProject(), app.state.agents);
+    if (action === "open-project") {
+      const project = app.state.projects.find(p => p.id === actionTarget.dataset.id);
+      if (!project) return;
+      switchProject(project.id);
+      return;
+    }
     if (action === "preview-artifact") {
       const project = currentProject();
       const artifact = project?.implementation?.artifacts?.find((item) => item.path === actionTarget.dataset.artifactPath);
@@ -1507,6 +1680,16 @@ elements.contentView.addEventListener("click", async (event) => {
       setTimeout(() => elements.contentView.querySelector(`[data-executor-type-input-for="${CSS.escape(scanToken)}"]`)?.focus(), 0);
       return;
     }
+    if (action === "locate-command") {
+      const input = document.querySelector("#manual-executor-path");
+      if (!input.value) {
+        input.value = { codex: "codex", "claude-code": "claude", hermes: "hermes", openclaw: "openclaw" }[app.manualExecutorAdapter] || "";
+        input.dispatchEvent(new Event("input", {bubbles:true}));
+      }
+      input.focus();
+      input.select();
+      return;
+    }
     if (action === "inspect-executor-path") {
       const input = elements.contentView.querySelector("#manual-executor-path");
       const inputPath = String(input?.value || "").trim();
@@ -1538,7 +1721,7 @@ elements.contentView.addEventListener("click", async (event) => {
       const inputPath = actionTarget.dataset.path;
       const typeLabel = app.executorSupportedTypes.find((item) => item.value === adapter)?.label || adapter;
       if (!adapter || !inputPath) return showToast("这条扫描记录缺少可登记的程序路径，请重新扫描");
-      if (!window.confirm(`确认把上次扫描发现的这个程序登记为 ${typeLabel} 吗？\n\n${inputPath}\n\n平台会重新检查路径和版本。登记不代表真实接入，之后仍需完成随机校验码收发验证。`)) return;
+      if (!window.confirm(`确认把上次扫描发现的这个程序登记为 ${typeLabel} 吗？\n\n${inputPath}\n\n确认后将启动这个程序检查版本。请核对程序来源和路径。登记后仍需单独验证真实收发。`)) return;
       actionTarget.disabled = true;
       actionTarget.textContent = "重新检查中…";
       try {
@@ -1580,7 +1763,7 @@ elements.contentView.addEventListener("click", async (event) => {
       const matchedType = app.executorSupportedTypes.find((item) => [item.value, item.label].some((value) => String(value).toLowerCase() === enteredType.toLowerCase()));
       const adapter = matchedType?.value || typeSelect?.value || enteredType || resultItem?.suggestedAdapter;
       const typeLabel = matchedType?.label || app.executorSupportedTypes.find((item) => item.value === adapter)?.label || adapter;
-      if (!resultItem || !window.confirm(`确认把这个程序登记为 ${typeLabel} 的启动入口吗？\n\n${resultItem.executable}\n\n这一步只保存路径，不代表已经接入，也不会允许员工参会。登记后还需完成一次真实收发验证。`)) return;
+      if (!resultItem || !window.confirm(`确认把这个程序登记为 ${typeLabel} 的启动入口吗？\n\n${resultItem.executable}\n\n${resultItem.launchArgs?.length ? "快捷方式参数 " + JSON.stringify(resultItem.launchArgs) + "\n\n" : ""}确认后将启动这个程序检查版本，请先核对路径和来源。通过后保存登记信息，仍需单独验证真实收发。`)) return;
       actionTarget.disabled = true;
       try {
         let effectiveScanToken = scanToken;
@@ -1613,7 +1796,8 @@ elements.contentView.addEventListener("click", async (event) => {
           app.manualExecutorPath = "";
         }
         delete app.executorTypeOverrides[scanToken];
-        showToast(`${typeLabel} 程序路径已登记，尚未通过真实收发验证`);
+        showToast(`${typeLabel} 程序已登记，请验证真实收发`);
+        requestAnimationFrame(() => document.querySelector(`[data-action="live-check-executor"][data-adapter="${CSS.escape(adapter)}"]`)?.focus());
       } catch (error) {
         showToast(error.message);
       }
@@ -1627,6 +1811,7 @@ elements.contentView.addEventListener("click", async (event) => {
       if (!window.confirm(`将向本机 ${typeLabel} 发送一条只要求回复随机校验码的真实消息。\n\n这只能证明该程序此刻能够接收并返回消息，不证明它的名称、特长、工具或账号身份。可能产生少量本地算力或 API 费用。\n\n是否开始真实收发验证？`)) return;
       actionTarget.disabled = true;
       actionTarget.textContent = "正在真实自检…";
+      const pending = app.pendingSelection;
       try {
         const checked = await api(`/api/executors/${adapter}/live-check`, {
           method: "POST",
@@ -1634,6 +1819,13 @@ elements.contentView.addEventListener("click", async (event) => {
         });
         app.state = checked.state;
         app.executors = checked.executors;
+        if (pending && pending === app.pendingSelection && app.activeSection === "tools"
+          && pending.projectId === currentProject()?.id && executorConnection(agentById(pending.id)).available) {
+          addToTable(pending.id);
+          app.returnProjectId = null;
+          app.pendingSelection = null;
+          app.activeSection = "assemble";
+        }
         showToast(`${typeLabel} 已通过本次真实收发验证`);
       } catch (error) {
         showToast(error.message);
@@ -1657,38 +1849,28 @@ elements.contentView.addEventListener("click", async (event) => {
       return;
     }
     if (action === "open-tools") {
-      app.activeSection = "tools";
-      render();
-      return;
+      return navigate("tools", { adapter: actionTarget.dataset.adapter });
     }
     if (action === "new-task") return openNewTaskDialog();
-    if (action === "open-tasks") {
-      if (!app.state.projects.length) return showToast("目前还没有任务");
-      if (!app.state.projects.some((project) => project.id === app.state.activeProjectId)) {
-        app.state.activeProjectId = app.state.projects[0].id;
-      }
-      app.activeSection = "meeting";
-      app.activeTab = "discussion";
-      return render();
-    }
     if (action === "choose-members") {
-      app.selectedAgents = new Set(currentProject()?.participants || []);
-      app.activeSection = "assemble";
-      return render();
+      if (!canAssemble(currentProject())) return showToast("请先结束当前轮次，再调整成员。");
+      return enterAssembly(currentProject());
     }
     if (action === "create-group") {
       if (app.busy || app.selectedAgents.size === 0) return;
+      if (currentProject().candidateProposal && !window.confirm("确认新名单后，本次会议将重新开始讨论，当前候选方案及相关表决会清空。继续吗？")) return;
       app.busy = true;
       render();
       try {
         const project = currentProject();
         app.state = await api(`/api/projects/${project.id}/assemble`, {
           method: "POST",
-          body: JSON.stringify({ agentIds: [...app.selectedAgents] })
+          body: JSON.stringify({ agentIds: [...app.selectedAgents], chairId: app.chairId, seatOrder: app.seats })
         });
+        saveSeating(project, null);
         app.activeSection = "meeting";
         app.activeTab = "discussion";
-        showToast("圆桌房间已建立，等待会长开始真实会议");
+        showToast("参会名单已确认，等待你开始会议");
       } catch (error) {
         showToast(error.message);
       } finally {
@@ -1724,7 +1906,7 @@ elements.contentView.addEventListener("click", async (event) => {
       return;
     }
     if (["quick-start", "quick-stop", "meeting-start", "meeting-round", "meeting-end", "vote", "staffing", "report", "implementation-start", "implementation-stop"].includes(action)) return performProjectAction(action);
-    if (action === "add-agent") return elements.agentDialog.showModal();
+    if (action === "add-agent") return openEmployeeDialog();
   }
   const tabTarget = event.target.closest("[data-tab-target]");
   if (tabTarget) {
@@ -1740,6 +1922,8 @@ elements.contentView.addEventListener("click", async (event) => {
         method: "POST",
         body: JSON.stringify({ decision: decisionTarget.dataset.decision, feedback })
       });
+      app.feedbackDrafts.delete(feedbackKey(project, "approval-feedback"));
+      if (project.id !== currentProject()?.id) return render();
       app.activeTab = decisionTarget.dataset.decision === "approve" ? "charter" : "discussion";
       showToast(decisionTarget.dataset.decision === "approve" ? "会长批准已记录；请前往成果中心单独开始实施" : "决议已退回重新讨论");
       render();
@@ -1750,13 +1934,16 @@ elements.contentView.addEventListener("click", async (event) => {
   const acceptanceTarget = event.target.closest("[data-acceptance]");
   if (acceptanceTarget) {
     const project = currentProject();
-    const feedback = document.querySelector("#acceptance-feedback")?.value || "";
+    const feedback = document.querySelector("#acceptance-feedback")?.value.trim() || "";
+    if (acceptanceTarget.dataset.acceptance === "revise" && !feedback) return showToast("请先写下需要修订的具体内容");
     if (acceptanceTarget.dataset.acceptance === "accept" && !window.confirm("确认已经打开成果文件并核对成功标准，正式验收通过吗？")) return;
     try {
       app.state = await api(`/api/projects/${project.id}/acceptance`, {
         method: "POST",
-        body: JSON.stringify({ decision: acceptanceTarget.dataset.acceptance, feedback })
+        body: JSON.stringify({ decision: acceptanceTarget.dataset.acceptance, feedback, runId: project.implementation.runId })
       });
+      app.feedbackDrafts.delete(feedbackKey(project, "acceptance-feedback"));
+      if (project.id !== currentProject()?.id) return render();
       app.activeTab = "results";
       showToast(acceptanceTarget.dataset.acceptance === "accept" ? "成果已由会长验收通过" : "修订要求已记录，可以重新实施");
       render();
@@ -1766,7 +1953,41 @@ elements.contentView.addEventListener("click", async (event) => {
   }
 });
 
+elements.contentView.addEventListener("change", (event) => {
+  if (event.target.id === "chair-select") {
+    app.chairId = event.target.value;
+    drawSeats();
+  }
+});
+
+function feedbackKey(project, field) {
+  const revision = field === "acceptance-feedback" ? project.implementation?.runId : project.executionPlan?.createdAt;
+  return [project.id, field, revision].join("/");
+}
+
 elements.contentView.addEventListener("input", (event) => {
+  if (["approval-feedback","acceptance-feedback"].includes(event.target.id)) {
+    app.feedbackDrafts.set(feedbackKey(currentProject(), event.target.id), event.target.value);
+    return;
+  }
+  if (event.target.id === "staff-search") {
+    const query = event.target.value.toLowerCase().trim();
+    let found = false;
+    for (const card of elements.contentView.querySelectorAll(".directory-card")) {
+      card.hidden = !staffSearch(agentById(card.dataset.agentId)).includes(query);
+      if (!card.hidden) found = true;
+    }
+    document.querySelector("#staff-empty").hidden = found;
+    return;
+  }
+  if (event.target.id === "member-search") {
+    app.memberQuery = event.target.value;
+    return drawMembers();
+  }
+  if (event.target.id === "task-search") {
+    app.search = event.target.value;
+    return drawTaskList();
+  }
   const typeToken = event.target.dataset.executorTypeInputFor;
   if (typeToken) {
     app.executorTypeOverrides[typeToken] = event.target.value;
@@ -1785,57 +2006,85 @@ document.querySelectorAll(".room-tab").forEach((tab) => {
   });
 });
 
-document.querySelectorAll(".nav-item").forEach((item) => {
-  item.addEventListener("click", () => {
-    app.activeSection = item.dataset.section;
-    render();
-  });
-});
-
-elements.mobileNav?.addEventListener("click", (event) => {
-  const action = event.target.closest("[data-mobile-action]")?.dataset.mobileAction;
-  if (action === "new-task") return openNewTaskDialog();
-  const section = event.target.closest("[data-mobile-section]")?.dataset.mobileSection;
-  if (!section) return;
-  if (section === "meeting" && !app.state?.projects?.length) return showToast("目前还没有任务，请先提出一个任务");
+function navigate(section, { adapter = "", pending = null } = {}) {
+  if (!app.state || app.busy) return;
+  app.pendingSelection = pending;
+  if (section === "tools") {
+    if (adapter !== app.manualExecutorAdapter) app.manualExecutorCandidate = null;
+    app.manualExecutorAdapter = adapter;
+  }
+  app.fromDirectory = section === "tools" && app.activeSection === "employees";
+  if (["employees", "tools"].includes(section)) {
+    if (["assemble", "meeting"].includes(app.activeSection)) {
+      app.returnProjectId = currentProject()?.id;
+      app.returnToMeeting = app.activeSection === "meeting";
+    }
+  } else {
+    app.returnProjectId = null;
+    app.search = "";
+  }
   app.activeSection = section;
-  if (section === "meeting") app.activeTab = "discussion";
   render();
+}
+
+document.addEventListener("click", event => {
+  const item = event.target.closest("button[data-section]");
+  if (item) navigate(item.dataset.section);
 });
 
-elements.projectList.addEventListener("click", (event) => {
-  const target = event.target.closest("[data-project-id]");
-  if (!target) return;
-  app.state.activeProjectId = target.dataset.projectId;
+function switchProject(id, tab) {
+  const project = app.state.projects.find(p => p.id === id);
+  if (!project) return;
+  if (project.phase === "briefing" || (app.seating.has(id) && canAssemble(project))) return enterAssembly(project);
+  app.state.activeProjectId = id;
+  app.viewProjectId = null;
+  app.returnProjectId = null;
   app.activeSection = "meeting";
-  app.activeTab = "discussion";
+  app.activeTab = tab || (project.phase === "execution" ? "results" : ["chair_review","voting","staffing"].includes(project.phase) ? "charter" : "discussion");
   render();
+}
+
+document.querySelector("#project-info-button").addEventListener("click", () => saveMinutes(currentProject(), app.state.agents));
+document.querySelector("#quote-brief").addEventListener("click", () => {
+  const field = elements.messageInput;
+  field.setRangeText("「" + currentProject().brief + "」\n", field.selectionStart, field.selectionEnd, "end");
+  field.dispatchEvent(new Event("input"));
+  field.focus();
 });
 
 elements.messageForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const content = elements.messageInput.value.trim();
+  if (elements.messageForm.dataset.sending) return;
   if (!content) return;
   const project = currentProject();
   try {
+    elements.messageForm.dataset.sending = "true";
     app.state = await api(`/api/projects/${project.id}/message`, {
       method: "POST",
       body: JSON.stringify({ content })
     });
-    elements.messageInput.value = "";
+    if (app.messageDrafts.get(project.id)?.trim() === content) app.messageDrafts.delete(project.id);
+    if (currentProject()?.id === project.id && elements.messageInput.value.trim() === content) {
+      elements.messageInput.value = "";
+      elements.messageInput.style.height = "auto";
+    }
     render();
   } catch (error) {
     showToast(error.message);
+  } finally {
+    delete elements.messageForm.dataset.sending;
   }
 });
 
 elements.messageInput.addEventListener("input", () => {
+  app.messageDrafts.set(currentProject()?.id, elements.messageInput.value);
   elements.messageInput.style.height = "auto";
   elements.messageInput.style.height = `${Math.min(elements.messageInput.scrollHeight, 100)}px`;
 });
 
 elements.messageInput.addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && !event.shiftKey) {
+  if (!event.isComposing && event.keyCode !== 229 && event.key === "Enter" && !event.shiftKey) {
     event.preventDefault();
     elements.messageForm.requestSubmit();
   }
@@ -1845,8 +2094,53 @@ document.querySelector("#new-task-button").addEventListener("click", openNewTask
 document.querySelector("#new-task-form").addEventListener("change", (event) => {
   if (event.target.name === "collaborationMode") updateTaskModeNote();
 });
-document.querySelector("#invite-agent-button").addEventListener("click", () => elements.agentDialog.showModal());
-document.querySelector("#add-agent-mini").addEventListener("click", () => elements.agentDialog.showModal());
+document.querySelector("#invite-agent-button").addEventListener("click", () => enterAssembly(currentProject()));
+
+function chooseMethod(method) {
+  elements.agentDialog.dataset.method = method;
+  document.querySelectorAll(".import-methods button").forEach(b => b.setAttribute("aria-pressed", b.dataset.method === method));
+  updateProfileStatus();
+}
+
+function updateProfileStatus() {
+  const type = document.querySelector("#profile-form select").value;
+  document.querySelector("#profile-status").textContent = executorStatusForSource(type)?.available
+    ? `${provider(type)} 已验证。添加后可在会议中选用。`
+    : `只保存员工资料。参会前需在「接入设置」验证 ${provider(type)}。`;
+}
+
+function openEmployeeDialog() {
+  chooseMethod("create");
+  elements.agentDialog.showModal();
+}
+
+document.querySelectorAll(".import-methods button").forEach(b => b.addEventListener("click", () => chooseMethod(b.dataset.method)));
+document.querySelector("#profile-form select").addEventListener("change", updateProfileStatus);
+document.querySelector("#profile-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const submit = form.querySelector("button[type=submit]");
+  if (submit.disabled) return;
+  const { sourceType, name, instructions } = Object.fromEntries(new FormData(form));
+  if (!name.trim() || !instructions.trim()) return showToast("请填写员工姓名和职责。");
+  submit.disabled = true;
+  try {
+    const previousIds = new Set(app.state.agents.map(a => a.id));
+    const next = await api("/api/agents/import", {
+      method: "POST", body: JSON.stringify({ sourceType, profile: { name, instructions } })
+    });
+    const created = adoptImportedAgent(previousIds, next);
+    form.reset();
+    elements.agentDialog.close();
+    render();
+    showToast(`${created?.name || name} 已加入全部员工`);
+  } catch (error) {
+    showToast(error.message);
+  } finally {
+    submit.disabled = false;
+  }
+});
+
 elements.deleteProjectButton.addEventListener("click", async () => {
   const project = currentProject();
   if (!project) return;
@@ -1855,7 +2149,9 @@ elements.deleteProjectButton.addEventListener("click", async () => {
   elements.deleteProjectButton.disabled = true;
   try {
     app.state = await api(`/api/projects/${project.id}`, { method: "DELETE" });
-    app.activeSection = app.state.projects.length ? "meeting" : "home";
+    saveSeating(project, null);
+    app.activeSection = "tasks";
+    app.search = "";
     app.activeTab = "discussion";
     app.selectedAgents = new Set();
     showToast(`任务“${project.title}”已删除`);
@@ -1914,7 +2210,7 @@ document.querySelector("#scan-results").addEventListener("click", async (event) 
     });
     const created = adoptImportedAgent(previousIds, nextState);
     elements.agentDialog.close();
-    showToast(`${created?.name || candidate.name || "员工"}已添加到名册；执行器仍需单独登记和验证`);
+    showToast(`${created?.name || candidate.name || "员工"}已添加到名册`);
     render();
   } catch (error) {
     target.disabled = false;
@@ -2009,27 +2305,30 @@ document.querySelector("#agent-config-content").addEventListener("input", (event
 document.querySelector("#new-task-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const formElement = event.currentTarget;
+  const submit = formElement.querySelector('[type="submit"]');
+  if (submit.disabled) return;
+  submit.disabled = true;
   const form = new FormData(formElement);
   const payload = {
     title: form.get("title"),
     brief: form.get("brief"),
     deliverable: form.get("deliverable"),
     collaborationMode: form.get("collaborationMode") === "fast" ? "fast" : "formal",
-    successCriteria: String(form.get("successCriteria") || "").split(/[，,；;\n]/).map((item) => item.trim()).filter(Boolean),
+    successCriteria: String(form.get("successCriteria") || "").split(/[；;\n]/).map((item) => item.trim()).filter(Boolean),
     constraints: String(form.get("constraints") || "").split(/[，,；;\n]/).map((item) => item.trim()).filter(Boolean)
   };
   try {
     app.state = await api("/api/projects", { method: "POST", body: JSON.stringify(payload) });
+    app.viewProjectId = null;
     elements.newTaskDialog.close();
     formElement.reset();
+    document.querySelector("#task-details").open = false;
     updateTaskModeNote();
-    app.activeSection = "assemble";
-    app.activeTab = "discussion";
-    app.selectedAgents = new Set();
-    showToast("任务已提出，现在选择参会成员");
-    render();
+    enterAssembly(app.state.projects.find(p => p.id === app.state.activeProjectId));
   } catch (error) {
     showToast(error.message);
+  } finally {
+    submit.disabled = false;
   }
 });
 
@@ -2048,7 +2347,7 @@ document.querySelector("#agent-form").addEventListener("submit", async (event) =
     const created = adoptImportedAgent(previousIds, nextState);
     elements.agentDialog.close();
     resetManualAgentImport(formElement);
-    showToast(`${created?.name || "员工"}已添加到名册；执行器仍需单独登记和验证`);
+    showToast(`${created?.name || "员工"}已添加到名册`);
     render();
   } catch (error) {
     showToast(error.message);

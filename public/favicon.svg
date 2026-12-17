@@ -1,24 +1,17 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <defs>
-    <radialGradient id="sky" cx="36%" cy="28%" r="78%">
-      <stop offset="0" stop-color="#27346a"/>
-      <stop offset="0.58" stop-color="#101735"/>
-      <stop offset="1" stop-color="#070a18"/>
-    </radialGradient>
-    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
-      <stop stop-color="#fff0ae"/>
-      <stop offset="0.48" stop-color="#d8ad57"/>
-      <stop offset="1" stop-color="#8c6429"/>
-    </linearGradient>
-  </defs>
-  <circle cx="32" cy="32" r="29" fill="url(#sky)" stroke="url(#gold)" stroke-width="2"/>
-  <circle cx="32" cy="32" r="21" fill="none" stroke="#d8ad57" stroke-opacity=".5"/>
-  <g fill="#e7c46f">
-    <circle cx="32" cy="11" r="2"/><circle cx="47" cy="17" r="2"/>
-    <circle cx="53" cy="32" r="2"/><circle cx="47" cy="47" r="2"/>
-    <circle cx="32" cy="53" r="2"/><circle cx="17" cy="47" r="2"/>
-    <circle cx="11" cy="32" r="2"/><circle cx="17" cy="17" r="2"/>
-  </g>
-  <path fill="url(#gold)" d="m32 17 3.9 10.1L47 28l-8.6 7 2.7 10.8L32 39.7l-9.1 6.1L25.6 35 17 28l11.1-.9z"/>
-  <circle cx="32" cy="32" r="4" fill="#fff3bd"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" stroke="#e6c589" stroke-width="2">
+<circle cx="32" cy="32" r="30"/><circle cx="32" cy="32" r="23"/>
+<path d="M32 10 36 28 54 32 36 36 32 54 28 36 10 32 28 28Z" fill="#e6c589"/>
+<path d="M21 21 32 27 43 21 37 32 43 43 32 37 21 43 27 32Z"/><circle cx="32" cy="32" r="4" fill="#151c22"/>
+<circle cx="32" cy="5.5" r=".8" transform="rotate(0 32 32)"/>
+<circle cx="32" cy="5.5" r=".8" transform="rotate(30 32 32)"/>
+<circle cx="32" cy="5.5" r=".8" transform="rotate(60 32 32)"/>
+<circle cx="32" cy="5.5" r=".8" transform="rotate(90 32 32)"/>
+<circle cx="32" cy="5.5" r=".8" transform="rotate(120 32 32)"/>
+<circle cx="32" cy="5.5" r=".8" transform="rotate(150 32 32)"/>
+<circle cx="32" cy="5.5" r=".8" transform="rotate(180 32 32)"/>
+<circle cx="32" cy="5.5" r=".8" transform="rotate(210 32 32)"/>
+<circle cx="32" cy="5.5" r=".8" transform="rotate(240 32 32)"/>
+<circle cx="32" cy="5.5" r=".8" transform="rotate(270 32 32)"/>
+<circle cx="32" cy="5.5" r=".8" transform="rotate(300 32 32)"/>
+<circle cx="32" cy="5.5" r=".8" transform="rotate(330 32 32)"/>
 </svg>

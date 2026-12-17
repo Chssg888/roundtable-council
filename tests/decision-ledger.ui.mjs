@@ -113,7 +113,7 @@ try {
   }
   await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "networkidle" });
   await page.locator('[data-action="open-tasks"]').click();
-  await page.locator('[data-tab-target="charter"]').click();
+  await page.locator(".agenda-row").first().click();
   await page.getByRole("heading", { name: "决议账本", exact: true }).waitFor();
   await page.locator(".chair-decision-dock").waitFor();
   assert.equal(await page.locator('[data-decision="approve"]').count(), 1);
@@ -141,11 +141,12 @@ try {
   });
   await page.reload({ waitUntil: "networkidle" });
   await page.locator('[data-action="open-tasks"]').click();
-  await page.locator(".briefing-start-card").waitFor();
+  await page.locator(".agenda-row",{hasText:"只看任务再选人"}).click();
+  await page.locator(".assemble-page").waitFor();
   assert.equal(await page.locator("#phase-track:visible").count(), 0);
   assert.equal(await page.locator(".room-tabs:visible").count(), 0);
   assert.equal(await page.locator("#message-form:visible").count(), 0);
-  assert.equal(await page.locator('[data-action="choose-members"]:visible').count(), 1);
+  assert.equal(await page.locator('[data-action="create-group"]:visible').count(), 1);
   console.log("PASS decision ledger UI");
 } finally {
   await browser.close();

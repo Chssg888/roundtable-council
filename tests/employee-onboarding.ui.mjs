@@ -76,7 +76,9 @@ try {
   });
 
   await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "networkidle" });
-  await page.evaluate(() => document.querySelector("#agent-dialog").showModal());
+  await page.locator('[data-action="open-employees"]').click();
+  await page.locator('[data-action="add-agent"]').click();
+  await page.locator("button[data-method=scan]").click();
 
   const modalTheme = await page.locator("#agent-dialog").evaluate((dialog) => ({
     background: getComputedStyle(dialog).backgroundImage,
@@ -100,6 +102,7 @@ try {
   assert.equal(await page.locator(".scan-result code").isVisible(), false);
   assert.match(await page.locator(".scan-result-state").innerText(), /程序|加入/);
 
+  await page.locator("button[data-method=file]").click();
   const fileInput = page.locator("#agent-config-file");
   await fileInput.setInputFiles({
     name: "custom-worker.md",
@@ -125,7 +128,8 @@ try {
   assert.equal(state.agents[0].sourceType, "codex");
   assert.equal(state.agents[0].availability, "已导入");
 
-  await page.evaluate(() => document.querySelector("#agent-dialog").showModal());
+  await page.locator('[data-action="add-agent"]').click();
+  await page.locator("button[data-method=file]").click();
   assert.equal(await submit.isDisabled(), true);
   assert.equal(await page.locator("#agent-source-type").inputValue(), "generic");
   assert.deepEqual(errors, []);

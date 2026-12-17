@@ -95,6 +95,7 @@ try {
   page.on("console", (entry) => { if (entry.type() === "error") errors.push(entry.text()); });
   await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "networkidle" });
   await page.locator('[data-action="open-tasks"]').click();
+  await page.locator(".agenda-row").first().click();
   await page.locator('[data-tab="discussion"]').click();
 
   const desktop = await page.evaluate(() => {
@@ -120,8 +121,8 @@ try {
       contentScrollHeight: content.scrollHeight,
       contentScrollTop: content.scrollTop,
       overflowY: getComputedStyle(content).overflowY,
-      brandText: brandMark?.textContent?.trim(),
-      starField: getComputedStyle(document.body, "::before").backgroundImage,
+      brandReady: brandMark?.complete && brandMark.naturalWidth > 0,
+      hallBackground: getComputedStyle(document.body).backgroundImage,
       headerBackground: getComputedStyle(projectHeader).backgroundImage,
       contentBackground: getComputedStyle(content).backgroundImage,
       contextBackground: getComputedStyle(context).backgroundImage
@@ -135,8 +136,8 @@ try {
   assert.ok(desktop.contentScrollHeight > desktop.contentClientHeight, JSON.stringify(desktop));
   assert.ok(desktop.contentScrollTop > 0, JSON.stringify(desktop));
   assert.equal(desktop.overflowY, "auto");
-  assert.equal(desktop.brandText, "♌");
-  assert.match(desktop.starField, /gradient/i);
+  assert.equal(desktop.brandReady, true);
+  assert.match(desktop.hallBackground, /gradient/i);
   assert.match(desktop.headerBackground, /gradient/i);
   assert.match(desktop.contentBackground, /gradient/i);
   assert.match(desktop.contextBackground, /gradient/i);
@@ -146,6 +147,7 @@ try {
   const mobilePage = await browser.newPage({ viewport: { width: 390, height: 844 } });
   await mobilePage.goto(`http://127.0.0.1:${port}/`, { waitUntil: "networkidle" });
   await mobilePage.locator('[data-action="open-tasks"]').click();
+  await mobilePage.locator(".agenda-row").first().click();
   const mobile = await mobilePage.evaluate(() => ({
     viewportHeight: innerHeight,
     bodyScrollHeight: document.body.scrollHeight,

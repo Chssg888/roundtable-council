@@ -90,9 +90,8 @@ try {
     await new Promise((resolve) => setTimeout(resolve, 80));
   }
   await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "networkidle" });
-  await page.locator('[data-action="open-tasks"]').click();
-  await page.locator('[data-section="employees"]').click();
-  await page.locator('[data-action="open-tools"]').click();
+  await page.locator('[data-action="open-employees"]').click();
+  await page.locator('.masthead [data-section="tools"]').click();
   await page.locator('[data-action="scan-executors"]').click();
   await page.locator(".executor-results .executor-detected-type").first().waitFor({ timeout: 15_000 });
 

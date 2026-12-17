@@ -1,35 +1,43 @@
 import assert from "node:assert/strict";
-import path from "node:path";
-import { launchBrowser } from "./playwright-env.mjs";
+import { withCouncil } from "./isolated-browser.mjs";
 
-const browser = await launchBrowser();
-const page = await browser.newPage({ viewport: { width: 1365, height: 900 } });
-const errors = [];
-page.on("pageerror", (error) => errors.push(error.message));
-page.on("console", (entry) => { if (entry.type() === "error") errors.push(entry.text()); });
-
-try {
-  await page.goto("http://127.0.0.1:4173/", { waitUntil: "networkidle" });
-  await page.locator('[data-action="new-task"]').click();
+await withCouncil(async ({page, open, action, stateNow, screenshot}) => {
+  await open();
+  await page.setViewportSize({width:360,height:740});
+  await action("open-tasks").click();
+  assert.equal(await page.getByRole("button",{name:/发起会议/}).count(),1);
+  await action("new-task").click();
+  await page.locator("#task-details summary").click();
   await page.locator('[name="successCriteria"]').waitFor();
   assert.match(await page.locator("#new-task-dialog").innerText(), /怎么算完成/);
-  await page.locator("#new-task-dialog [data-close-dialog]").first().click();
-  const openTasks = page.locator('[data-action="open-tasks"]');
-  if (await openTasks.count()) await openTasks.click();
-  const chooseMembers = page.locator('[data-action="choose-members"]');
-  if (!(await page.locator('[data-action="add-agent"]').count()) && await chooseMembers.count()) await chooseMembers.click();
-  await page.locator('[data-action="add-agent"]').first().click();
-  await page.getByRole("heading", { name: "添加你的员工配置" }).waitFor();
-  assert.match(await page.locator("#agent-dialog").innerText(), /分别报告员工配置与本机 Agent 线索/);
-  await page.locator("#scan-codex-button").click();
-  const codexEmployee = page.locator('.scan-result', { hasText: "我的 Codex" }).first();
-  await codexEmployee.waitFor();
-  assert.doesNotMatch(await codexEmployee.innerText(), /真实执行器已接通|可用于会议/);
-  assert.ok(await codexEmployee.locator('[data-import-scan-index]').isVisible());
-  assert.match(await page.locator("#scan-results").innerText(), /Claude Code/);
-  assert.deepEqual(errors, []);
-  await page.screenshot({ path: path.resolve("tests", "tmp", "formal-ui.png"), fullPage: true });
-  console.log("PASS formal UI smoke");
-} finally {
-  await browser.close();
-}
+  await page.locator("[name=title]").fill("从会议开始");
+  await page.locator("[name=brief]").fill("从空白名册补充参会员工");
+  await page.locator("#new-task-form [type=submit]").click();
+  await page.locator(".assemble-page").waitFor();
+  assert.equal(await page.locator(".seat.occupied").count(),0);
+  assert.ok(await action("create-group").isDisabled());
+  await action("staff-from-room").click();
+  await page.getByRole("heading",{name:"添加新员工"}).waitFor();
+  assert.equal(await page.locator(".import-methods button").count(),3);
+  const form = page.locator("#profile-form");
+  await form.locator("[name=name]").fill("甲");
+  await form.locator("[name=instructions]").fill("审核文案");
+  await form.locator("[type=submit]").click();
+  await page.locator(".directory-card").waitFor();
+  await action("add-agent").click();
+  await form.locator("[name=name]").fill("甲");
+  await form.locator("[name=instructions]").fill("重名测试");
+  await form.locator("[type=submit]").click();
+  await page.locator("#agent-dialog .toast.show",{hasText:"同名员工"}).waitFor();
+  assert.equal((await stateNow()).agents.length,1);
+  await page.keyboard.press("Escape");
+  await action("resume-room").click();
+  await page.locator("[data-select-agent]").click();
+  await action("locate-command").click();
+  assert.equal(await page.locator("#manual-executor-path").inputValue(),"codex");
+  await screenshot("settings");
+  await action("resume-room").click();
+  assert.ok(await action("create-group").isDisabled());
+  assert.equal((await stateNow()).projects[0].phase,"briefing");
+  console.log("PASS task-first onboarding, empty state, duplicate name and unverified member");
+});

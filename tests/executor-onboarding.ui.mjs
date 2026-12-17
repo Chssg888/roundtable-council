@@ -17,11 +17,15 @@ await writeFile(statePath, `${JSON.stringify({ version: 3, activeProjectId: null
   imported: true, sourceType: "codex", adapter: "codex", configRef: { checksum: "test" }
 }], projects: [] }, null, 2)}\n`, "utf8");
 
+const codexHome = path.join(runRoot, ".codex");
+await mkdir(codexHome, { recursive: true });
+await writeFile(path.join(codexHome, "config.toml"), 'model = "fake"\n');
 const server = spawn(node, [path.join(root, "server.mjs")], {
   cwd: root,
   env: {
     ...process.env,
     PORT: String(port),
+    USERPROFILE: runRoot, HOME: runRoot, CODEX_HOME: codexHome,
     STATE_PATH: statePath,
     CODEX_EXECUTABLE: path.join(root, "tests", "fake-codex.mjs"),
     DEEP_SCAN_MAX_DIRECTORIES: "800",
@@ -63,13 +67,13 @@ page.on("console", (entry) => { if (entry.type() === "error") errors.push(entry.
 
 try {
   await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "networkidle" });
-  await page.locator('[data-action="open-tasks"]').click();
-  await page.locator('[data-section="employees"]').click();
+  await page.locator('[data-action="open-employees"]').click();
   await page.locator('[data-action="add-agent"]').first().click();
+  await page.locator("button[data-method=scan]").click();
   await page.locator("#scan-codex-button").click();
   const result = page.locator('.scan-result', { hasText: "我的 Codex" }).first();
   await result.waitFor();
-  assert.match(await result.innerText(), /添加员工不会自动登记或授权|已登记程序，但尚未通过真实收发验证/);
+  assert.match(await result.innerText(), /添加员工不会自动登记或授权|程序已登记，仍需验证/);
   page.once("dialog", (dialog) => dialog.accept());
   await result.locator('[data-import-scan-index]').click();
   const connection = page.locator('.directory-card', { hasText: "我的 Codex" });
